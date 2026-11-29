@@ -1,6 +1,7 @@
 import * as internals from "./homeScreenContext.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
 import { isVetroDirectTrailerEnabledAndConfigured, wasVetroTrailerUnavailable } from "../../../core/detail/vetroTrailerResolver.js";
+import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 
 // YouTube draws its own startup chrome (title, share, transport controls) even
@@ -134,7 +135,8 @@ export function createHomeScreenMethods13() {
     homeTrailerCaptionOptions,
     applyTrailerAudioPreferences,
     resolveVetroDirectTrailer,
-    attachTrailerVideoStream
+    attachTrailerVideoStream,
+    destroyTrailerVideoStream
   } = internals;
 
   return {
@@ -589,19 +591,32 @@ export function createHomeScreenMethods13() {
         if (videoPosterCard) {
           getOwnExpandedPosterCards(this, { create: true })?.add(videoPosterCard);
         }
+        const isVetroSource = Boolean(
+          source?.streamType || source?.fallbackYoutube || Array.isArray(source?.subtitles)
+        );
         const captionOptions = typeof homeTrailerCaptionOptions === "function" ? homeTrailerCaptionOptions() : {};
-        if (typeof attachTrailerVideoStream === "function") {
+        if (isVetroSource && typeof attachTrailerVideoStream === "function") {
+          if (typeof detachTrailerVideoSource === "function") {
+            detachTrailerVideoSource(video);
+          }
           void attachTrailerVideoStream(video, source, {
             captionsEnabled: captionOptions.captionsEnabled === true,
             onFatalError: triggerFallbackYoutube
           });
         } else {
-          video.setAttribute("src", String(source.url || ""));
-          try {
-            video.load?.();
-          } catch (_) {}
+          if (typeof destroyTrailerVideoStream === "function") {
+            destroyTrailerVideoStream(video);
+          }
+          if (typeof attachTrailerVideoSource === "function") {
+            attachTrailerVideoSource(video, String(source.url || ""));
+          } else {
+            video.setAttribute("src", String(source.url || ""));
+            try {
+              video.load?.();
+            } catch (_) {}
+          }
         }
-        if (source.streamType !== "dash" && source.streamType !== "hls") {
+        if (!isVetroSource || (source.streamType !== "dash" && source.streamType !== "hls")) {
           const playAttempt = video.play?.();
           if (playAttempt?.catch) {
             playAttempt.catch((error) => {

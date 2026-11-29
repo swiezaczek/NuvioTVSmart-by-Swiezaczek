@@ -873,8 +873,8 @@ export function createHomeScreenMethods24() {
       const anchorRow = anchorNode?.closest?.(HOME_LAZY_IMAGE_ROW_SELECTOR) || null;
       let released = 0;
       // Measure only rows known to hold >= 1 hydrated image (falling back to a
-      // full scan only when hydratedHomeLazyRows is uninitialized), cutting 191
-      // getBoundingClientRect() calls down to the small hydrated neighborhood.
+      // full scan only when hydratedHomeLazyRows is uninitialized), avoiding
+      // per-row getBoundingClientRect() calls across unhydrated or parked rows.
       const hasOwnHydratedSet = Object.prototype.hasOwnProperty.call(this, "hydratedHomeLazyRows");
       const ownHydratedRows = hasOwnHydratedSet && this.hydratedHomeLazyRows instanceof Set ? this.hydratedHomeLazyRows : null;
       const useHydratedRowSet = Boolean(ownHydratedRows);

@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
+import { detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 
 export function createMetaDetailsScreenMethods20() {
   const {
@@ -43,7 +44,11 @@ export function createMetaDetailsScreenMethods20() {
         if (activeVideo) {
           if (typeof destroyTrailerVideoStream === "function") {
             destroyTrailerVideoStream(activeVideo);
-          } else {
+          }
+          if (typeof detachTrailerVideoSource === "function") {
+            detachTrailerVideoSource(activeVideo);
+          }
+          if (typeof destroyTrailerVideoStream !== "function") {
             try {
               activeVideo.pause?.();
             } catch (_) {}

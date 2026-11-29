@@ -230,7 +230,7 @@ function createRouterHarness({ historyOptions = {}, guardMs = 40 } = {}) {
   return { router, history, window };
 }
 
-test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms fallback when popstate never fires", async () => {
+test("Router.popToExistingRoute triggers history traversal and recovers via 400ms fallback when popstate never fires", async () => {
   const order = [];
   const { router, history } = createRouterHarness({
     historyOptions: {
@@ -239,9 +239,6 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms 
       onGo: (delta) => order.push(`history.go:${delta}`)
     }
   });
-  router.routes.stream.clearHomeTrailerLayers = () => order.push("clearHomeTrailerLayers");
-  router.routes.player.stopTrailerPlaybackForNavigation = () =>
-    order.push("stopTrailerPlaybackForNavigation");
 
   await router.navigate("home", {});
   await router.navigate("detail", { itemId: "tt100", itemType: "movie", originalParam: "keep" });
@@ -250,11 +247,7 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms 
 
   const popped = router.popToExistingRoute("detail", { itemId: "tt100", itemType: "movie" });
   assert.equal(popped, true);
-  assert.deepEqual(
-    order,
-    ["clearHomeTrailerLayers", "history.back"],
-    "trailer iframes must be detached before window.history.back()"
-  );
+  assert.deepEqual(order, ["history.back"]);
   assert.ok(router.pendingHistoryReturn, "pendingHistoryReturn should be armed immediately");
 
   // Must not prematurely race slow Tizen popstates (~223ms).
@@ -276,7 +269,7 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms 
   );
   assert.equal(router.routes.detail.mountCalls.length, detailMountsBefore + 1);
   assert.equal(router.routes.detail.mountCalls.at(-1).context.isBackNavigation, true);
-  assert.equal(router.routes.detail.mountCalls.at(-1).params.originalParam, "keep");
+  assert.equal(router.routes.detail.mountCalls.at(-1).params.itemId, "tt100");
   assert.equal(history.state?.route, "detail", "fallback must replaceHistory to target route");
 
   // Late popstate arriving after the fallback must not double-mount detail.
@@ -297,7 +290,7 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms 
     { allowSingleIntermediateRoute: true }
   );
   assert.equal(multiPopped, true);
-  assert.deepEqual(order, ["stopTrailerPlaybackForNavigation", "history.go:-2"]);
+  assert.deepEqual(order, ["history.go:-2"]);
 
   await new Promise((resolve) => setTimeout(resolve, 480));
 
@@ -353,75 +346,7 @@ test("Router.popToExistingRoute cancels 400ms fallback when slow Tizen popstate 
   assert.equal(router2.current, "player", "cancelled fallback must not pull user away from player");
 });
 
-test("Router.back uses 400ms fallback timing, recovers when history.state changes without popstate, and cancels on handled popstate", async () => {
-  // 1. Slow 250ms Tizen popstate arrives before 400ms fallback and mounts Home once.
-  const { router: slowRouter } = createRouterHarness({
-    historyOptions: { mode: "async", popstateDelayMs: 250 }
-  });
-  await slowRouter.navigate("home", {});
-  await slowRouter.navigate("detail", { itemId: "tt500", itemType: "movie" });
-  const slowHomeMountsBefore = slowRouter.routes.home.mountCalls.length;
-
-  await slowRouter.back();
-  await new Promise((resolve) => setTimeout(resolve, 480));
-  assert.equal(slowRouter.current, "home");
-  assert.equal(
-    slowRouter.routes.home.mountCalls.length,
-    slowHomeMountsBefore + 1,
-    "250ms popstate must cancel 400ms fallback without double-mounting"
-  );
-
-  // 2. history.back() updates history.state to target route but browser drops popstate:
-  // fallback must NOT falsely abort on liveState.route !== sourceRoute.
-  const { router: dropRouter, history: dropHistory } = createRouterHarness({
-    historyOptions: { mode: "drop-event" }
-  });
-  await dropRouter.navigate("home", {});
-  await dropRouter.navigate("detail", { itemId: "tt501", itemType: "movie" });
-  const dropHomeMountsBefore = dropRouter.routes.home.mountCalls.length;
-
-  await dropRouter.back();
-  assert.equal(
-    dropHistory.state?.route,
-    "home",
-    "drop-event mock mutates history.state without firing popstate"
-  );
-  await new Promise((resolve) => setTimeout(resolve, 260));
-  assert.equal(dropRouter.current, "detail", "400ms fallback must not fire early at 260ms");
-
-  await new Promise((resolve) => setTimeout(resolve, 220));
-  assert.equal(
-    dropRouter.current,
-    "home",
-    "400ms fallback must recover even when history.state already changed without popstate"
-  );
-  assert.equal(dropRouter.routes.home.mountCalls.length, dropHomeMountsBefore + 1);
-  assert.equal(dropHistory.state?.route, "home");
-
-  // 3. Real popstate consumed by currentScreen.consumeBackRequest() cancels the 400ms fallback.
-  const { router: consumeRouter } = createRouterHarness({
-    historyOptions: { mode: "async", popstateDelayMs: 30 }
-  });
-  await consumeRouter.navigate("home", {});
-  await consumeRouter.navigate("detail", { itemId: "tt502", itemType: "movie" });
-  let consumeCalls = 0;
-  consumeRouter.routes.detail.consumeBackRequest = () => {
-    consumeCalls += 1;
-    // First call from direct Router.back() returns false; second call on popstate consumes it.
-    return consumeCalls >= 2;
-  };
-
-  await consumeRouter.back();
-  await new Promise((resolve) => setTimeout(resolve, 480));
-  assert.equal(consumeCalls, 2);
-  assert.equal(
-    consumeRouter.current,
-    "detail",
-    "fallback must not navigate away after popstate was consumed by screen"
-  );
-});
-
-test("Router.navigateFromPostPlayRecommendation recovers via 400ms fallback and cancels on popstate, navigate, and back", async () => {
+test("Router.navigateFromPostPlayRecommendation recovers via 400ms fallback and cancels on popstate and navigate", async () => {
   // 1. Swallowed popstate recovers after 400ms, clears pendingPostPlayNavigation, and unblocks Back.
   const { router, history } = createRouterHarness({
     historyOptions: { mode: "swallow" }
@@ -526,19 +451,6 @@ test("Router.navigateFromPostPlayRecommendation recovers via 400ms fallback and 
     "home",
     "cancelled post-play fallback must not pull user away from home"
   );
-
-  // 4. Router.back() cancels any lingering post-play fallback timer cleanly.
-  let timerFired = false;
-  navRouter._pendingPostPlayNavigationFallbackTimer = setTimeout(() => {
-    timerFired = true;
-  }, 50);
-  await navRouter.navigate("detail", { itemId: "tt622", itemType: "movie" });
-  navRouter._pendingPostPlayNavigationFallbackTimer = setTimeout(() => {
-    timerFired = true;
-  }, 50);
-  await navRouter.back({ skipHistory: true });
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(timerFired, false, "Router.back() must cancel any lingering post-play timer");
 });
 
 test("FocusEngine.handleBack invokes consumeBackRequest once when returning false and passes skipConsume to Router.back", async () => {

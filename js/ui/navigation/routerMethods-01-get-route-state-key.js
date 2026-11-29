@@ -1,7 +1,10 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./router.js";
 
-const HISTORY_RETURN_FALLBACK_MS = 400;
+// A requested history traversal normally resolves in a few frames. If its
+// popstate never arrives, complete the Android-style return in place instead
+// of leaving every later Back blocked behind the pending state.
+const PENDING_NAVIGATION_FALLBACK_MS = 400;
 
 function getTimerApi() {
   const schedule =
@@ -19,124 +22,69 @@ function getTimerApi() {
   return { schedule, cancel };
 }
 
-function detachScreenTrailerIframesForHistoryBack(screen) {
-  if (!screen) {
-    return;
-  }
-  try {
-    if (typeof screen.clearHomeTrailerLayers === "function") {
-      screen.clearHomeTrailerLayers();
-    }
-    if (typeof screen.stopTrailerPlaybackForNavigation === "function") {
-      screen.stopTrailerPlaybackForNavigation();
-    }
-  } catch (_) {}
-}
-
 export function createRouterMethods01() {
   const { Platform, RouteStateStore, NON_BACKSTACK_ROUTES, getStackEntryRoute, getStackEntryParams, resolvePendingHistoryReturnParams } =
     internals;
 
   return {
-    cancelPendingHistoryReturnFallback() {
-      if (!this._pendingHistoryReturnFallbackTimer) {
+    cancelPendingNavigationFallback() {
+      if (!this._pendingNavigationFallbackTimer) {
         return;
       }
       const { cancel } = getTimerApi();
       try {
-        cancel?.(this._pendingHistoryReturnFallbackTimer);
+        cancel?.(this._pendingNavigationFallbackTimer);
       } catch (_) {}
-      this._pendingHistoryReturnFallbackTimer = null;
+      this._pendingNavigationFallbackTimer = null;
     },
-    armPendingHistoryReturnFallback(pending, sourceGuardNavigationId) {
-      this.cancelPendingHistoryReturnFallback();
+    armPendingNavigationFallback(pending, kind) {
+      this.cancelPendingNavigationFallback();
+      const active = kind === "history" ? this.pendingHistoryReturn : this.pendingPostPlayNavigation;
       const { schedule } = getTimerApi();
-      if (
-        typeof schedule !== "function" ||
-        !pending ||
-        this.pendingHistoryReturn !== pending ||
-        this.current !== pending.sourceRoute ||
-        this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
-      ) {
+      if (typeof schedule !== "function" || !pending || active !== pending) {
         return;
       }
-      this._pendingHistoryReturnFallbackTimer = schedule(() => {
-        this._pendingHistoryReturnFallbackTimer = null;
-        if (
-          this.pendingHistoryReturn !== pending ||
-          this.current !== pending.sourceRoute ||
-          this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
-        ) {
+      this._pendingNavigationFallbackTimer = schedule(async () => {
+        this._pendingNavigationFallbackTimer = null;
+        const stillPending = kind === "history" ? this.pendingHistoryReturn : this.pendingPostPlayNavigation;
+        if (stillPending !== pending || this.current !== pending.sourceRoute) {
           return;
         }
-        this.pendingHistoryReturn = null;
-        this.suppressNextPopstate?.();
-        const targetStackIndex = Number.isInteger(pending.targetStackIndex) ? pending.targetStackIndex : this.stack.length - 1;
-        const stackEntry = targetStackIndex >= 0 ? this.stack[targetStackIndex] : null;
-        const stackMatches =
-          this.stack.length === Number(pending.stackLength) &&
-          targetStackIndex >= 0 &&
-          getStackEntryRoute(stackEntry) === pending.route &&
-          (!pending.stackEntry || stackEntry === pending.stackEntry);
-        if (stackMatches) {
-          this.stack.splice(targetStackIndex);
-        }
-        const liveState = window?.history?.state?.route === pending.route ? window.history.state : null;
-        const targetParams = resolvePendingHistoryReturnParams(pending, liveState, stackMatches ? stackEntry : pending.stackEntry);
-        void Promise.resolve(
-          this.navigate(pending.route, targetParams, {
+        try {
+          if (kind === "history") {
+            const state = window?.history?.state || null;
+            if (state?.route === pending.route && (await this.consumePendingHistoryReturn(state))) {
+              return;
+            }
+            this.pendingHistoryReturn = null;
+            if (this.current === pending.route) {
+              return;
+            }
+            const targetStackIndex = Number.isInteger(pending.targetStackIndex) ? pending.targetStackIndex : -1;
+            if (
+              targetStackIndex >= 0 &&
+              this.stack.length === Number(pending.stackLength) &&
+              getStackEntryRoute(this.stack[targetStackIndex]) === pending.route
+            ) {
+              this.stack.splice(targetStackIndex);
+            }
+          } else {
+            const state = window?.history?.state || null;
+            if (state?.route === pending.expectedRoute && (await this.consumePendingPostPlayNavigation(state))) {
+              return;
+            }
+            this.pendingPostPlayNavigation = null;
+          }
+          this.suppressNextPopstate?.();
+          await this.navigate(pending.route, pending.params || {}, {
             skipStackPush: true,
             replaceHistory: true,
             isBackNavigation: true
-          })
-        ).catch((error) => {
-          console.warn("Pending history return fallback failed", pending.route, error);
-        });
-      }, HISTORY_RETURN_FALLBACK_MS);
-    },
-    cancelPendingPostPlayNavigationFallback() {
-      if (!this._pendingPostPlayNavigationFallbackTimer) {
-        return;
-      }
-      const { cancel } = getTimerApi();
-      try {
-        cancel?.(this._pendingPostPlayNavigationFallbackTimer);
-      } catch (_) {}
-      this._pendingPostPlayNavigationFallbackTimer = null;
-    },
-    armPendingPostPlayNavigationFallback(pending, sourceGuardNavigationId) {
-      this.cancelPendingPostPlayNavigationFallback();
-      const { schedule } = getTimerApi();
-      if (
-        typeof schedule !== "function" ||
-        !pending ||
-        this.pendingPostPlayNavigation !== pending ||
-        this.current !== pending.sourceRoute ||
-        this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
-      ) {
-        return;
-      }
-      this._pendingPostPlayNavigationFallbackTimer = schedule(() => {
-        this._pendingPostPlayNavigationFallbackTimer = null;
-        if (
-          this.pendingPostPlayNavigation !== pending ||
-          this.current !== pending.sourceRoute ||
-          this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
-        ) {
-          return;
+          });
+        } catch (error) {
+          console.warn("Failed to complete pending navigation", pending.route, error);
         }
-        this.pendingPostPlayNavigation = null;
-        this.suppressNextPopstate?.();
-        void Promise.resolve(
-          this.navigate(pending.route, pending.params, {
-            skipStackPush: true,
-            replaceHistory: true,
-            isBackNavigation: true
-          })
-        ).catch((error) => {
-          console.warn("Pending post-play navigation fallback failed", pending.route, error);
-        });
-      }, HISTORY_RETURN_FALLBACK_MS);
+      }, PENDING_NAVIGATION_FALLBACK_MS);
     },
     getRouteStateKey(routeName, params = {}) {
       const screen = this.routes[routeName];
@@ -185,12 +133,12 @@ export function createRouterMethods01() {
     },
     async consumePendingHistoryReturn(state = null) {
       const pending = this.pendingHistoryReturn;
-      this.cancelPendingHistoryReturnFallback();
       if (!pending) {
         return false;
       }
 
       this.pendingHistoryReturn = null;
+      this.cancelPendingNavigationFallback();
       // This history traversal is the transition we explicitly requested. Any
       // stale one-shot/timed suppression belongs to a previous event and must not
       // swallow the route that Android would have revealed with popBackStack().
@@ -254,14 +202,12 @@ export function createRouterMethods01() {
       }
       const historySteps = this.stack.length - pending.targetStackIndex;
       if (this.stack.length !== Number(pending.stackLength) || historySteps < 1) {
-        this.cancelPendingHistoryReturnFallback();
+        this.cancelPendingNavigationFallback();
         this.pendingHistoryReturn = null;
         return false;
       }
-      const sourceGuardNavigationId = this.routeReturnBackGuardNavigationId;
-      detachScreenTrailerIframesForHistoryBack(this.getCurrentScreen?.());
       window.history.go(-historySteps);
-      this.armPendingHistoryReturnFallback(pending, sourceGuardNavigationId);
+      this.armPendingNavigationFallback(pending, "history");
       return true;
     },
     restoreCurrentHistoryState(previousState = null) {
@@ -336,22 +282,16 @@ export function createRouterMethods01() {
           !currentScreen?.hasBackDismissableOverlay?.();
         const consumeResult = !shouldSkipConsume && !shouldLetPlayerReturnToStream ? currentScreen?.consumeBackRequest?.() : false;
         if (consumeResult) {
-          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
-          this.cancelPendingHistoryBackFallback?.();
           if (consumeResult !== "history") {
             this.restoreCurrentHistoryState(state);
           }
           return;
         }
         if (this.current === "home" && (!state?.route || NON_BACKSTACK_ROUTES.has(state.route))) {
-          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
-          this.cancelPendingHistoryBackFallback?.();
           Platform.exitApp();
           return;
         }
         if (state?.route && this.routes[state.route]) {
-          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
-          this.cancelPendingHistoryBackFallback?.();
           await this.navigate(state.route, state.params || {}, {
             fromHistory: true,
             skipStackPush: true,
@@ -360,8 +300,6 @@ export function createRouterMethods01() {
           return;
         }
         if (this.current && this.current !== "home" && this.routes.home) {
-          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
-          this.cancelPendingHistoryBackFallback?.();
           await this.navigate(
             "home",
             {},
@@ -453,7 +391,6 @@ export function createRouterMethods01() {
         return false;
       }
 
-      const sourceGuardNavigationId = this.routeReturnBackGuardNavigationId;
       const pending = {
         route: targetRoute,
         params: fallbackParams && typeof fallbackParams === "object" ? fallbackParams : {},
@@ -463,33 +400,24 @@ export function createRouterMethods01() {
         targetStackIndex,
         requestedAt: Date.now()
       };
-      this.cancelPendingHistoryReturnFallback();
       this.pendingHistoryReturn = pending;
 
       try {
-        // Detach active trailer iframes before history.back()/go() so a YouTube
-        // embed cannot keep focus or consume the shared joint session history.
-        detachScreenTrailerIframesForHistoryBack(this.getCurrentScreen?.());
         if (historySteps === 1) {
           window.history.back();
         } else {
           window.history.go(-historySteps);
         }
-        this.armPendingHistoryReturnFallback(pending, sourceGuardNavigationId);
+        this.armPendingNavigationFallback(pending, "history");
         return true;
       } catch (error) {
-        this.cancelPendingHistoryReturnFallback();
+        this.cancelPendingNavigationFallback();
         this.pendingHistoryReturn = null;
         console.warn("Failed to return to existing route", targetRoute, error);
         return false;
       }
     },
     beginRouteReturnBackGuard(isBackNavigation = false) {
-      this.cancelPendingHistoryReturnFallback();
-      this.pendingHistoryReturn = null;
-      this.cancelPendingPostPlayNavigationFallback();
-      this.pendingPostPlayNavigation = null;
-      this.skipConsumeNextPopstate = false;
       this.routeReturnBackGuardNavigationId += 1;
       const navigationId = this.routeReturnBackGuardNavigationId;
       const shouldGuard = Platform.isTizen() && Boolean(isBackNavigation);

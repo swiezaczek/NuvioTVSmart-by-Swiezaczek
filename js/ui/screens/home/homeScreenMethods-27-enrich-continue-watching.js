@@ -297,13 +297,12 @@ export function createHomeScreenMethods27() {
         return Promise.resolve(null);
       }
       const loadToken = this.homeLoadToken;
-      if (!Object.prototype.hasOwnProperty.call(this, "_cwHeroEpisodeRatingResolved") || !this._cwHeroEpisodeRatingResolved) {
+      if (this._cwHeroEpisodeRatingLoadToken !== loadToken) {
+        this._cwHeroEpisodeRatingLoadToken = loadToken;
         this._cwHeroEpisodeRatingResolved = new Map();
-      }
-      if (!Object.prototype.hasOwnProperty.call(this, "_cwHeroEpisodeRatingInFlight") || !this._cwHeroEpisodeRatingInFlight) {
         this._cwHeroEpisodeRatingInFlight = new Map();
       }
-      const cacheKey = `${loadToken ?? ""}|${key}`;
+      const cacheKey = key;
       if (this._cwHeroEpisodeRatingResolved.has(cacheKey)) {
         return Promise.resolve(this._cwHeroEpisodeRatingResolved.get(cacheKey));
       }
@@ -311,6 +310,9 @@ export function createHomeScreenMethods27() {
         return this._cwHeroEpisodeRatingInFlight.get(cacheKey);
       }
       const lookupPromise = Promise.resolve()
+        // shortcut: no add-on episode list here, so a series the add-on splits into
+        // other seasons than the provider keeps its inline rating; pass meta.videos
+        // if the Hero ever needs the provider numbering aligned (episodeRatingsAlignment).
         .then(() => resolveContinueWatchingEpisodeRating(hero, hero.episodeImdbRating ?? null, []))
         .then((rating) => {
           const numeric = Number(rating);

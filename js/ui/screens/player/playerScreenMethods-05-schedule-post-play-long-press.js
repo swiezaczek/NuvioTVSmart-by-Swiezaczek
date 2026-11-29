@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 
 export function createPlayerScreenMethods05() {
   const {
@@ -42,8 +43,16 @@ export function createPlayerScreenMethods05() {
       }
     },
     startPostPlayTrailer(recommendation = {}, { auto = false, preferYoutubeFallback = false } = {}) {
+      const previousTrailerNode = this.postPlayTrailerPendingNode || this.postPlayTrailerMedia?.node || null;
       this.stopPostPlayTrailer();
       this.clearPostPlayTrailerExitTimer();
+      if (typeof destroyTrailerVideoStream === "function") {
+        destroyTrailerVideoStream(previousTrailerNode);
+      }
+      if (typeof detachTrailerVideoSource === "function") {
+        detachTrailerVideoSource(previousTrailerNode);
+      }
+      this.postPlayTrailerPendingNode = null;
       try {
         // Android releases the main player before TrailerPlayer takes over the
         // full screen. Stop the active web/native session as well; keeping it
@@ -131,7 +140,14 @@ export function createPlayerScreenMethods05() {
           }
           this.postPlayRecommendationController?.onTrailerEnded?.();
         };
-        if (typeof attachTrailerVideoStream === "function") {
+        const isVetroRecommendation = Boolean(
+          recommendation.trailerStreamType ||
+            (Array.isArray(recommendation.trailerSubtitles) && recommendation.trailerSubtitles.length > 0)
+        );
+        if (isVetroRecommendation && typeof attachTrailerVideoStream === "function") {
+          if (typeof detachTrailerVideoSource === "function") {
+            detachTrailerVideoSource(video);
+          }
           const captions =
             typeof trailerCaptionOptions === "function"
               ? trailerCaptionOptions(PlayerSettingsStore?.get?.() || {})
@@ -151,9 +167,19 @@ export function createPlayerScreenMethods05() {
             }
           );
         } else {
-          video.src = recommendation.trailerVideoUrl;
+          if (typeof destroyTrailerVideoStream === "function") {
+            destroyTrailerVideoStream(video);
+          }
+          if (typeof attachTrailerVideoSource === "function") {
+            attachTrailerVideoSource(video, recommendation.trailerVideoUrl);
+          } else {
+            video.src = recommendation.trailerVideoUrl;
+          }
         }
-        if (recommendation.trailerStreamType !== "dash" && recommendation.trailerStreamType !== "hls") {
+        if (
+          !isVetroRecommendation ||
+          (recommendation.trailerStreamType !== "dash" && recommendation.trailerStreamType !== "hls")
+        ) {
           const playPromise = video.play?.();
           if (playPromise?.catch) {
             playPromise.catch(() => {});
@@ -197,7 +223,8 @@ export function createPlayerScreenMethods05() {
         window.removeEventListener("message", this.postPlayTrailerMessageHandler);
         this.postPlayTrailerMessageHandler = null;
       }
-      const node = this.postPlayTrailerMedia?.node;
+      const node = this.postPlayTrailerMedia?.node || this.postPlayTrailerPendingNode || null;
+      this.postPlayTrailerPendingNode = node;
       const mediaMount = this.uiRefs?.postPlay?.querySelector(".player-post-play-trailer-media");
       if (node && typeof node.pause === "function") {
         try {
@@ -224,7 +251,11 @@ export function createPlayerScreenMethods05() {
         if (node && node.tagName === "VIDEO") {
           if (typeof destroyTrailerVideoStream === "function") {
             destroyTrailerVideoStream(node);
-          } else {
+          }
+          if (typeof detachTrailerVideoSource === "function") {
+            detachTrailerVideoSource(node);
+          }
+          if (typeof destroyTrailerVideoStream !== "function") {
             try {
               node.removeAttribute("src");
               node.load?.();
@@ -240,6 +271,9 @@ export function createPlayerScreenMethods05() {
           this.postPlayTrailerExitTimer = null;
           this.postPlayPendingCleanupFn = null;
           cleanupNode();
+          if (this.postPlayTrailerPendingNode === node) {
+            this.postPlayTrailerPendingNode = null;
+          }
         }, 500);
       }
       // Keep the node mounted until the CSS exit transition completes. A new

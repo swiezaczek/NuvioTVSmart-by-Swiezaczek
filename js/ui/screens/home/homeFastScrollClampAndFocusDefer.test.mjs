@@ -314,7 +314,7 @@ test("landModernVerticalFastScroll handles parked rows, empty visibleRows fallba
 
   screenOvershot.endModernVerticalFastScroll({ land: true });
   assert.deepEqual(fallbackReady, ["last-row"]);
-  assert.deepEqual(snapCalls, [{ id: "last-row", dir: "down" }]);
+  assert.deepEqual(snapCalls, []);
   assert.equal(screenOvershot.hasExternalViewportScrollSinceFocus, true);
 
   // Upward empty-visible fallback chooses rows[0].

@@ -2,6 +2,7 @@
 import * as internals from "./metaDetailsScreenContext.js";
 import { shouldContinueTrailerInBackgroundOnBack } from "../../../core/detail/trailerBackPolicy.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
+import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
 
 export function createMetaDetailsScreenMethods19() {
@@ -13,6 +14,7 @@ export function createMetaDetailsScreenMethods19() {
     LayoutPreferences,
     PlayerSettingsStore,
     attachTrailerVideoStream,
+    destroyTrailerVideoStream,
     upgradeTrailerSourceWithVetroResolver
   } = internals;
 
@@ -182,6 +184,13 @@ export function createMetaDetailsScreenMethods19() {
         this.stopTrailerProgressTimer();
         this.detachTrailerMediaListeners();
         this.destroyYoutubeTrailerPlayer();
+        const existingDetailVideo = layer.querySelector(".detail-trailer-video");
+        if (typeof destroyTrailerVideoStream === "function") {
+          destroyTrailerVideoStream(existingDetailVideo);
+        }
+        if (typeof detachTrailerVideoSource === "function") {
+          detachTrailerVideoSource(existingDetailVideo);
+        }
         this.trailerUiRefs = null;
         layer.innerHTML = "";
         return;
@@ -215,6 +224,13 @@ export function createMetaDetailsScreenMethods19() {
           </div>
         `
           : "";
+      const previousDetailVideo = layer.querySelector(".detail-trailer-video");
+      if (typeof destroyTrailerVideoStream === "function") {
+        destroyTrailerVideoStream(previousDetailVideo);
+      }
+      if (typeof detachTrailerVideoSource === "function") {
+        detachTrailerVideoSource(previousDetailVideo);
+      }
       if (this.trailerSource.kind === "youtube") {
         const captionOptions = {
           captionsEnabled: Boolean(this.trailerSubtitlesEnabled),
@@ -281,7 +297,15 @@ export function createMetaDetailsScreenMethods19() {
       }
       if (mountedVideo) {
         const domGeneration = this.trailerDomGeneration;
-        if (typeof attachTrailerVideoStream === "function") {
+        const isVetroSource = Boolean(
+          this.trailerSource?.streamType ||
+            this.trailerSource?.fallbackYoutube ||
+            Array.isArray(this.trailerSource?.subtitles)
+        );
+        if (isVetroSource && typeof attachTrailerVideoStream === "function") {
+          if (typeof detachTrailerVideoSource === "function") {
+            detachTrailerVideoSource(mountedVideo);
+          }
           void attachTrailerVideoStream(mountedVideo, this.trailerSource, {
             captionsEnabled: Boolean(this.trailerSubtitlesEnabled),
             onFatalError: () => {
@@ -297,7 +321,14 @@ export function createMetaDetailsScreenMethods19() {
             }
           });
         } else {
-          mountedVideo.setAttribute?.("src", String(this.trailerSource.url || ""));
+          if (typeof destroyTrailerVideoStream === "function") {
+            destroyTrailerVideoStream(mountedVideo);
+          }
+          if (typeof attachTrailerVideoSource === "function") {
+            attachTrailerVideoSource(mountedVideo, String(this.trailerSource.url || ""));
+          } else {
+            mountedVideo.setAttribute?.("src", String(this.trailerSource.url || ""));
+          }
         }
       }
       this.applyTrailerVideoSubtitleState(mountedVideo);

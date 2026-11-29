@@ -1,7 +1,7 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./router.js";
 
-const HISTORY_BACK_FALLBACK_MS = 400;
+const HISTORY_BACK_FALLBACK_MS = 220;
 
 function getTimerApi() {
   const schedule =
@@ -52,7 +52,6 @@ export function createRouterMethods03() {
         return;
       }
       this.cancelPendingHistoryBackFallback();
-      this.cancelPendingPostPlayNavigationFallback?.();
 
       const currentScreen = this.getCurrentScreen();
       const consumeResult = !options?.skipConsume ? currentScreen?.consumeBackRequest?.() : false;
@@ -72,7 +71,7 @@ export function createRouterMethods03() {
         const sourceRoute = this.current;
         const sourceParams = this.currentParams;
         const sourceGuardNavigationId = this.routeReturnBackGuardNavigationId;
-        const sourcePopstateHandledCount = Number(this._popstateHandledCount || 0);
+        const sourceHistoryState = window.history.state;
         const hadSkipConsume = Boolean(options?.skipConsume);
         if (hadSkipConsume) {
           this.skipConsumeNextPopstate = true;
@@ -87,8 +86,7 @@ export function createRouterMethods03() {
           typeof schedule === "function" &&
           this.current === sourceRoute &&
           this.currentParams === sourceParams &&
-          this.routeReturnBackGuardNavigationId === sourceGuardNavigationId &&
-          Number(this._popstateHandledCount || 0) === sourcePopstateHandledCount
+          this.routeReturnBackGuardNavigationId === sourceGuardNavigationId
         ) {
           this._historyBackFallbackTimer = schedule(() => {
             this._historyBackFallbackTimer = null;
@@ -97,9 +95,12 @@ export function createRouterMethods03() {
               this.pendingPostPlayNavigation ||
               this.current !== sourceRoute ||
               this.currentParams !== sourceParams ||
-              this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId ||
-              Number(this._popstateHandledCount || 0) !== sourcePopstateHandledCount
+              this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
             ) {
+              return;
+            }
+            const liveState = window?.history?.state;
+            if (liveState !== sourceHistoryState && String(liveState?.route || "") !== sourceRoute) {
               return;
             }
             if (hadSkipConsume) {

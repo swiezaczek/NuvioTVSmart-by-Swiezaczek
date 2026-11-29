@@ -1,4 +1,5 @@
 import * as internals from "./homeScreenContext.js";
+import { detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 import { getTrailerCleanupDelayMs } from "../../../platform/tvPerformancePolicy.js";
 
 export function createHomeScreenMethods12() {
@@ -205,7 +206,11 @@ export function createHomeScreenMethods12() {
       if (activeVideo) {
         if (typeof destroyTrailerVideoStream === "function") {
           destroyTrailerVideoStream(activeVideo);
-        } else {
+        }
+        if (typeof detachTrailerVideoSource === "function") {
+          detachTrailerVideoSource(activeVideo);
+        }
+        if (typeof destroyTrailerVideoStream !== "function") {
           try {
             activeVideo.removeAttribute("src");
             activeVideo.load?.();

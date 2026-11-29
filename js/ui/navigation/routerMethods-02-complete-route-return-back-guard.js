@@ -130,6 +130,11 @@ export function createRouterMethods02() {
       const navigationStart = ROUTER_PERF_DEBUG ? routerPerfNow() : 0;
 
       this.cancelPendingHistoryBackFallback?.();
+      // An explicit navigation supersedes any history traversal that has not
+      // completed yet, so its watchdog must not replay the old destination.
+      this.cancelPendingNavigationFallback?.();
+      this.pendingHistoryReturn = null;
+      this.pendingPostPlayNavigation = null;
 
       const fromHistory = Boolean(options?.fromHistory);
       const skipStackPush = Boolean(options?.skipStackPush);
@@ -142,9 +147,6 @@ export function createRouterMethods02() {
         console.error("Route not found:", routeName);
         return;
       }
-
-      this.cancelPendingPostPlayNavigationFallback?.();
-      this.pendingPostPlayNavigation = null;
 
       const routeReturnBackGuardNavigationId = this.beginRouteReturnBackGuard(options?.isBackNavigation);
 
@@ -277,8 +279,7 @@ export function createRouterMethods02() {
         typeof window.history.go === "function" &&
         String(window.history.state?.route || "") === "player"
       ) {
-        const sourceGuardNavigationId = this.routeReturnBackGuardNavigationId;
-        const pending = {
+        this.pendingPostPlayNavigation = {
           route: targetRoute,
           params: params && typeof params === "object" ? params : {},
           // We are already positioned on the retained stack root after
@@ -289,14 +290,13 @@ export function createRouterMethods02() {
           expectedRoute: getStackEntryRoute(this.stack[this.stack.length - 1]),
           requestedAt: Date.now()
         };
-        this.cancelPendingPostPlayNavigationFallback?.();
-        this.pendingPostPlayNavigation = pending;
+        const pending = this.pendingPostPlayNavigation;
         try {
           window.history.go(-historySteps);
-          this.armPendingPostPlayNavigationFallback?.(pending, sourceGuardNavigationId);
+          this.armPendingNavigationFallback?.(pending, "postPlay");
           return true;
         } catch (error) {
-          this.cancelPendingPostPlayNavigationFallback?.();
+          this.cancelPendingNavigationFallback?.();
           this.pendingPostPlayNavigation = null;
           console.warn("Failed to compact post-play browser history", error);
         }
@@ -306,8 +306,8 @@ export function createRouterMethods02() {
       return true;
     },
     async consumePendingPostPlayNavigation(state = null) {
+      this.cancelPendingNavigationFallback?.();
       const pending = this.pendingPostPlayNavigation;
-      this.cancelPendingPostPlayNavigationFallback?.();
       if (!pending) {
         return false;
       }
