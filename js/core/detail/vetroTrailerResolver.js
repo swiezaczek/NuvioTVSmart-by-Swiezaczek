@@ -7,9 +7,12 @@ const DEFAULT_TRAILER_RESOLVER_URL = "http://127.0.0.1:8102";
 const RESOLVER_TIMEOUT_MS = 8000;
 const CIRCUIT_BREAKER_BACKOFF_MS = 60_000;
 const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
+const NEGATIVE_422_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 48;
+const MAX_NEGATIVE_CACHE_ENTRIES = 96;
 
 const resolvedTrailerCache = new BoundedCache(MAX_CACHE_ENTRIES);
+const unavailable422Cache = new BoundedCache(MAX_NEGATIVE_CACHE_ENTRIES);
 const inFlightRequests = new Map();
 const videoDestroyMap = new WeakMap();
 let circuitOpenUntilMs = 0;
@@ -134,6 +137,30 @@ function cloneResolvedSource(source) {
   };
 }
 
+export function isVetroDirectTrailerEnabledAndConfigured() {
+  return getResolverCandidateBaseUrls().length > 0;
+}
+
+export function wasVetroTrailerUnavailable(ytId) {
+  const cleanYtId = String(ytId || "").trim();
+  if (!cleanYtId) {
+    return false;
+  }
+  const entry = unavailable422Cache.get(cleanYtId);
+  if (!entry) {
+    return false;
+  }
+  if (Date.now() >= entry.expiresAt) {
+    unavailable422Cache.delete(cleanYtId);
+    return false;
+  }
+  return true;
+}
+
+export function clearVetroTrailerUnavailableCache() {
+  unavailable422Cache.clear();
+}
+
 /**
  * Resolve a YouTube trailer id to a direct/adaptive media stream via the local
  * Vetro trailer-resolver Shard when running on Tizen or explicitly configured.
@@ -162,6 +189,10 @@ export async function resolveVetroDirectTrailer({
       return cloneResolvedSource(cached.value);
     }
     resolvedTrailerCache.delete(cacheKey);
+  }
+
+  if (wasVetroTrailerUnavailable(cleanYtId)) {
+    return null;
   }
 
   if (Date.now() < circuitOpenUntilMs) {
@@ -197,6 +228,7 @@ export async function resolveVetroDirectTrailer({
             if (!response) {
               throw new Error("Empty trailer resolver response");
             }
+            const status = Number(response.status || 0);
             let data = null;
             try {
               data = await response.json();
@@ -204,19 +236,27 @@ export async function resolveVetroDirectTrailer({
               data = null;
             }
             if (!response.ok) {
-              return { reachable: true, data: null };
+              return { reachable: true, status, data: null };
             }
-            return { reachable: true, data };
+            return { reachable: true, status, data };
           }, RESOLVER_TIMEOUT_MS);
 
           sawReachableResponse = true;
           activeBaseUrl = baseUrl;
           circuitOpenUntilMs = 0;
 
+          if (outcome?.status === 422) {
+            unavailable422Cache.set(cleanYtId, {
+              expiresAt: Date.now() + NEGATIVE_422_CACHE_TTL_MS
+            });
+            return null;
+          }
+
           const data = outcome?.data;
           if (!data || data.ok !== true || !isHttpUrl(data.url)) {
             return null;
           }
+          unavailable422Cache.delete(cleanYtId);
 
           const value = {
             kind: "video",
@@ -569,6 +609,7 @@ export function resetVetroTrailerResolverCircuitBreaker() {
 
 export function __resetVetroTrailerResolverForTests() {
   resolvedTrailerCache.clear();
+  unavailable422Cache.clear();
   inFlightRequests.clear();
   resetVetroTrailerResolverCircuitBreaker();
 }

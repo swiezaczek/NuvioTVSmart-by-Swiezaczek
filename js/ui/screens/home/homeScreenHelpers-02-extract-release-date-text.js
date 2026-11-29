@@ -618,7 +618,24 @@ export function resetHeroArtworkWorker() {
   heroBackdropBitmapCache.clear();
 }
 
-export function preloadHeroBackdrop(src) {
+export const HERO_BACKDROP_MAX_WIDTH_MODERN = 1440;
+
+export const HERO_BACKDROP_MAX_WIDTH_FULLSCREEN = 1920;
+
+export function getHeroBackdropResizeWidth(options = {}) {
+  const explicitLayoutMode = String(options?.layoutMode || "")
+    .trim()
+    .toLowerCase();
+  const isModernCornerHero =
+    explicitLayoutMode === "modern" ||
+    (!explicitLayoutMode && Boolean(globalThis.document?.querySelector?.(".home-modern-hero-media, .home-modern-hero-card")));
+  const maxWidth = isModernCornerHero ? HERO_BACKDROP_MAX_WIDTH_MODERN : HERO_BACKDROP_MAX_WIDTH_FULLSCREEN;
+  const viewportWidth = Math.max(1, Number(globalThis.innerWidth) || 1920);
+  const ratio = getTvArtworkPixelRatio();
+  return Math.min(maxWidth, Math.max(1, Math.round(viewportWidth * ratio)));
+}
+
+export function preloadHeroBackdrop(src, options = {}) {
   const normalized = String(src || "").trim();
   if (!normalized || !canDecodeHeroBackdropBitmap(normalized)) {
     return preloadImageSource(normalized).then((loaded) => ({ loaded, bitmap: null }));
@@ -636,7 +653,7 @@ export function preloadHeroBackdrop(src) {
     // Swaps already waiting on this entry draw it before the close runs.
     oldest.then((entry) => entry.bitmap?.close?.());
   }
-  const resizeWidth = Math.max(1, Math.round((globalThis.innerWidth || 1920) * (globalThis.devicePixelRatio || 1)));
+  const resizeWidth = getHeroBackdropResizeWidth(options);
   const preload = decodeHeroBackdropBitmap(normalized, resizeWidth).then(
     (bitmap) => ({ loaded: true, bitmap }),
     () => {
@@ -987,7 +1004,7 @@ export function preloadImageSource(src) {
 
 export function preloadHeroAssets(hero, layoutMode = "modern") {
   const display = layoutMode === "modern" ? buildModernHeroPresentation(hero) : buildHeroDisplayModel(hero, layoutMode);
-  return Promise.all([preloadHeroBackdrop(display?.backdrop), preloadHeroLogo(display?.logo)]);
+  return Promise.all([preloadHeroBackdrop(display?.backdrop, { layoutMode }), preloadHeroLogo(display?.logo)]);
 }
 
 export function prepareHeroImageEnter(image, enterClass) {

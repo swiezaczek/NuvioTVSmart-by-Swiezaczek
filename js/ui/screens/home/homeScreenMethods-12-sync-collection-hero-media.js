@@ -317,6 +317,8 @@ export function createHomeScreenMethods12() {
       if (pendingCleanup) {
         return;
       }
+      const TRAILER_CLEANUP_INPUT_QUIET_MS = 600;
+      const TRAILER_CLEANUP_RETRY_MS = 180;
       const cleanupState = { idleId: 0, timeoutId: 0, completed: false };
       const cleanup = () => {
         if (cleanupState.completed) {
@@ -332,14 +334,51 @@ export function createHomeScreenMethods12() {
         this.homeTrailerLayerCleanupTimers.delete(container);
         this.clearTrailerLayer(container);
       };
-      cleanupState.timeoutId = setTimeout(() => {
+      const isNavigationBusy = () => {
+        const lastInputAt = Number(this.lastHomeInputAt || 0);
+        if (lastInputAt > 0 && Date.now() - lastInputAt < TRAILER_CLEANUP_INPUT_QUIET_MS) {
+          return true;
+        }
+        if (this.modernVerticalFastScrollState || this.isModernHydrationScrollActive?.()) {
+          return true;
+        }
+        const activeCameraScrollCount = globalThis.__nuvioActiveCameraScrollCount;
+        if (typeof activeCameraScrollCount === "number" && activeCameraScrollCount > 0) {
+          return true;
+        }
+        return false;
+      };
+      const attemptCleanup = () => {
         cleanupState.timeoutId = 0;
+        if (cleanupState.completed) {
+          return;
+        }
+        if (isNavigationBusy()) {
+          const lastInputAt = Number(this.lastHomeInputAt || 0);
+          const remainingQuietMs = lastInputAt > 0 ? TRAILER_CLEANUP_INPUT_QUIET_MS - (Date.now() - lastInputAt) : 0;
+          cleanupState.timeoutId = setTimeout(attemptCleanup, Math.max(TRAILER_CLEANUP_RETRY_MS, remainingQuietMs));
+          return;
+        }
         if (typeof globalThis.requestIdleCallback === "function") {
-          cleanupState.idleId = globalThis.requestIdleCallback(cleanup, { timeout: 120 });
+          cleanupState.idleId = globalThis.requestIdleCallback(
+            () => {
+              cleanupState.idleId = 0;
+              if (cleanupState.completed) {
+                return;
+              }
+              if (isNavigationBusy()) {
+                cleanupState.timeoutId = setTimeout(attemptCleanup, TRAILER_CLEANUP_RETRY_MS);
+                return;
+              }
+              cleanup();
+            },
+            { timeout: 120 }
+          );
           return;
         }
         cleanup();
-      }, getTrailerCleanupDelayMs(getTvRuntimePerformanceProfile()));
+      };
+      cleanupState.timeoutId = setTimeout(attemptCleanup, getTrailerCleanupDelayMs(getTvRuntimePerformanceProfile()));
       this.homeTrailerLayerCleanupTimers.set(container, cleanupState);
     },
     refreshPendingHomeTrailerCleanup() {

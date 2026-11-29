@@ -84,6 +84,11 @@ export * from "./folderDetailScreenHelpers-04-map-trakt-entity.js";
 
 export const FolderDetailScreen = {
   mountedHomeTrailerLayers: new Set(),
+  activeExpandedPosterCards: new Set(),
+  hydratedHomeLazyRows: null,
+  homeLazyImageEntriesByRow: null,
+  homeLazyImageEntriesIndexRef: null,
+  hasExternalViewportScrollSinceFocus: false,
   homeTrailerLayerCleanupTimers: new WeakMap(),
   homeTrailerLayerHideTimers: new WeakMap(),
   homeTrailerFrameCleanup: new WeakMap(),

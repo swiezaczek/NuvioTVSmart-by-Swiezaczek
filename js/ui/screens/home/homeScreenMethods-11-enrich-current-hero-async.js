@@ -1,4 +1,5 @@
 import { MdbListSettingsStore } from "../../../data/local/mdbListSettingsStore.js";
+import { registerHomeDomNodes } from "./homeDomUpdate.js";
 import {
   isKnownUnrescalableHomeArtwork,
   releaseHomeArtwork,
@@ -66,7 +67,10 @@ export function createHomeScreenMethods11() {
       const commitHero = async (resolvedHero, { merge = false, skipPreload = false } = {}) => {
         if (deferCommit && !skipPreload) {
           const display = buildModernHeroPresentation(resolvedHero);
-          await Promise.all([preloadHeroBackdrop(display?.backdrop), preloadHeroLogo(display?.logo)]);
+          await Promise.all([
+            preloadHeroBackdrop(display?.backdrop, { layoutMode: this.layoutMode || "modern" }),
+            preloadHeroLogo(display?.logo)
+          ]);
         }
         if (!canCommitHero()) {
           return false;
@@ -223,26 +227,49 @@ export function createHomeScreenMethods11() {
       }
     },
     mergeHeroIntoCatalogState(itemId, mergedHero) {
-      this.heroCandidates = (this.heroCandidates || []).map((item) => {
-        return String(item?.id || "") === itemId ? { ...item, ...mergedHero } : item;
-      });
-      this.rows = (this.rows || []).map((row) => {
-        const items = row?.result?.data?.items;
-        if (!Array.isArray(items)) {
-          return row;
-        }
-        const nextItems = items.map((item) => (String(item?.id || "") === itemId ? { ...item, ...mergedHero } : item));
-        return {
-          ...row,
-          result: {
-            ...row.result,
-            data: {
-              ...(row.result?.data || {}),
-              items: nextItems
-            }
+      const targetId = String(itemId || "");
+      const candidates = this.heroCandidates;
+      if (Array.isArray(candidates) && candidates.length) {
+        for (let i = 0; i < candidates.length; i += 1) {
+          const item = candidates[i];
+          if (String(item?.id || "") === targetId) {
+            candidates[i] = { ...item, ...mergedHero };
           }
-        };
-      });
+        }
+      }
+      const rows = this.rows;
+      if (!Array.isArray(rows) || !rows.length) {
+        return;
+      }
+      for (let r = 0; r < rows.length; r += 1) {
+        const row = rows[r];
+        const items = row?.result?.data?.items;
+        if (!Array.isArray(items) || !items.length) {
+          continue;
+        }
+        let nextItems = null;
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (String(item?.id || "") === targetId) {
+            if (!nextItems) {
+              nextItems = items.slice();
+            }
+            nextItems[i] = { ...item, ...mergedHero };
+          }
+        }
+        if (nextItems) {
+          rows[r] = {
+            ...row,
+            result: {
+              ...row.result,
+              data: {
+                ...(row.result?.data || {}),
+                items: nextItems
+              }
+            }
+          };
+        }
+      }
     },
     isModernPosterNode(node) {
       return this.layoutMode === "modern" && Boolean(node?.classList?.contains("home-poster-card"));
@@ -304,7 +331,33 @@ export function createHomeScreenMethods11() {
       if (active && this?.activeCollectionFocusGifNode && this.activeCollectionFocusGifNode !== node) {
         this.hydrateCollectionFocusGif?.(this.activeCollectionFocusGifNode, false);
       }
-      const gifNode = node?.querySelector?.(".home-poster-focus-gif") || null;
+      let gifNode = node?.querySelector?.(".home-poster-focus-gif") || null;
+      if (active && !(gifNode instanceof HTMLImageElement)) {
+        const datasetSrc = String(node?.dataset?.focusGifSrc || "").trim();
+        if (datasetSrc && node?.dataset?.focusGifEnabled !== "false" && typeof globalThis.document?.createElement === "function") {
+          const recreated = globalThis.document.createElement("img");
+          recreated.className = "home-poster-focus-gif";
+          recreated.dataset.src = datasetSrc;
+          recreated.setAttribute("alt", "");
+          recreated.setAttribute("aria-hidden", "true");
+          recreated.decoding = "async";
+          const frame = node.querySelector?.(".home-poster-frame") || node;
+          const titleOverlay = frame.querySelector?.(".home-collection-title-overlay") || null;
+          if (titleOverlay && typeof frame.insertBefore === "function") {
+            frame.insertBefore(recreated, titleOverlay);
+          } else if (typeof frame.appendChild === "function") {
+            frame.appendChild(recreated);
+          }
+          if (
+            typeof registerHomeDomNodes === "function" &&
+            recreated.ownerDocument &&
+            typeof recreated.ownerDocument.importNode === "function"
+          ) {
+            registerHomeDomNodes([recreated]);
+          }
+          gifNode = recreated;
+        }
+      }
       if (!(gifNode instanceof HTMLImageElement)) {
         if (!active && this && this.activeCollectionFocusGifNode === node) {
           this.activeCollectionFocusGifNode = null;
@@ -315,6 +368,7 @@ export function createHomeScreenMethods11() {
         if (this) {
           this.activeCollectionFocusGifNode = node;
         }
+        gifNode.decoding = "async";
         const src = String(gifNode.dataset.src || gifNode.getAttribute("src") || "").trim();
         if (!src) {
           return;
@@ -331,6 +385,7 @@ export function createHomeScreenMethods11() {
         // (`gifAlpha` on Coil `onSuccess`), so the class that starts the CSS
         // fade goes on with the source that finally paints it.
         const paint = (value) => {
+          gifNode.decoding = "async";
           gifNode.setAttribute("src", value);
           node.classList.add("is-focus-gif-active");
         };
@@ -352,21 +407,26 @@ export function createHomeScreenMethods11() {
           const height = Math.round(rect.height * ratio);
           if (width > 0 && height > 0) {
             const request = { src };
-            const isStale = () => !gifNode.isConnected || gifNode.dataset.src !== src || !node.classList.contains("focused");
+            const isStale = () =>
+              !gifNode.isConnected ||
+              focusGifRequests.get(gifNode) !== request ||
+              gifNode.dataset.src !== src ||
+              !node.classList.contains("focused");
             focusGifRequests.set(gifNode, request);
             rescaleHomeArtwork(src, { width, height, fit: "fill", priority: 0, isStale }).then((objectUrl) => {
+              const stale = isStale();
               if (focusGifRequests.get(gifNode) === request) {
                 focusGifRequests.delete(gifNode);
               }
-              // The card blurred while the worker ran: hand the url back
-              // instead of decoding it into an overlay nobody sees.
+              // The card blurred or cleanup ran while the worker ran: hand the
+              // url back instead of decoding it into an overlay nobody sees.
               if (!objectUrl) {
-                if (!isStale()) {
+                if (!stale) {
                   paint(src);
                 }
                 return;
               }
-              if (isStale()) {
+              if (stale) {
                 releaseHomeArtwork(objectUrl);
                 return;
               }
@@ -381,12 +441,32 @@ export function createHomeScreenMethods11() {
       node.classList.remove("is-focus-gif-active");
       if (this && this.activeCollectionFocusGifNode === node) {
         this.activeCollectionFocusGifNode = null;
+        if (this.collectionFocusGifTimer && typeof clearTimeout === "function") {
+          clearTimeout(this.collectionFocusGifTimer);
+          this.collectionFocusGifTimer = null;
+        }
+        if (this.collectionFocusGifRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this.collectionFocusGifRaf);
+          this.collectionFocusGifRaf = 0;
+        }
       }
+      focusGifRequests.delete(gifNode);
       // Match Android's focused-only GIF lifecycle: hiding the overlay is not
-      // enough on TV browsers because an <img> with src keeps decoding/animating.
-      // Preserve data-src so the asset can be loaded again on the next focus.
+      // enough on TV browsers because an <img> with src keeps decoding/animating
+      // multi-frame WebP tasks inside Chromium's SoftwareImageDecodeCache.
+      // Clear src and detach the painted <img> immediately so Chromium aborts
+      // in-flight decodes, preserving the source URL on the card for refocus.
       const painted = String(gifNode.getAttribute("src") || "");
+      const preservedSrc = String(gifNode.dataset?.src || "").trim();
+      if (preservedSrc && node?.dataset && !node.dataset.focusGifSrc) {
+        node.dataset.focusGifSrc = preservedSrc;
+      }
       gifNode.removeAttribute("src");
+      gifNode.src = "";
+      gifNode.removeAttribute("src");
+      if (painted && gifNode.parentNode && typeof gifNode.remove === "function") {
+        gifNode.remove();
+      }
       // A rescaled overlay paints a pooled blob url; keep its reference counted
       // so the pool can reclaim the slot. Original urls are a no-op.
       releaseHomeArtwork(painted);

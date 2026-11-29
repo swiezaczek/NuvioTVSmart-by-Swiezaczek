@@ -204,6 +204,15 @@ function onIntersect(entries) {
 
 function onMutations(records) {
   for (const record of records) {
+    const target = record?.target;
+    // Ignore mutations inside Home before walking addedNodes/removedNodes;
+    // Home owns its own bounded lazy image lifecycle.
+    if (
+      target?.nodeType === 1 &&
+      (target.id === "home" || target.closest?.(".home-screen-shell") || target.closest?.("#home"))
+    ) {
+      continue;
+    }
     record.addedNodes.forEach(prepareTree);
     record.removedNodes.forEach(releaseTree);
   }

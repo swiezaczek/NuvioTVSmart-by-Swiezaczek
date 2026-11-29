@@ -445,7 +445,7 @@ self.onmessage = async (event) => {
 // but it is decoding natively while this has to re-encode in JavaScript. An LG
 // k8lp reports four cores, and filling all four starved the renderer that has
 // to paint the rows badly enough to stall it for seconds, so leave one free.
-export function artworkWorkerCount(cores, deviceMemory) {
+export function artworkWorkerCount(cores, deviceMemory, isTvRuntime = false) {
   // A full-size decode is held per job while the source is re-encoded, so the
   // native client gives a 1 GB set two network threads instead of four. One
   // worker keeps two jobs in flight, which is that ceiling.
@@ -453,11 +453,19 @@ export function artworkWorkerCount(cores, deviceMemory) {
     return 1;
   }
   const value = Number(cores) || 4;
+  // On 4-core TVs leave 2 cores free for the main thread and Chromium compositor.
+  if (isTvRuntime && value <= 4) {
+    return Math.min(Math.max(value - 2, 1), 2);
+  }
   return Math.min(Math.max(value - 1, 1), 3);
 }
 
 function workerCount() {
-  return artworkWorkerCount(globalThis.navigator?.hardwareConcurrency, getDeviceMemoryGb());
+  return artworkWorkerCount(
+    globalThis.navigator?.hardwareConcurrency,
+    getDeviceMemoryGb(),
+    Boolean(getTvRuntimePerformanceProfile()?.isTvRuntime)
+  );
 }
 
 // Each entry holds a re-encoded JPEG of roughly 10-25KB, so even the larger
@@ -492,6 +500,20 @@ function isSupported() {
  * have drawn. An unreadable value rescales nothing.
  */
 export function getHomeArtworkObjectFit(image) {
+  // Derive object-fit from Home card classes in O(1) without forcing style
+  // resolution via getComputedStyle on every candidate poster.
+  if (image?.classList?.contains?.("home-continue-bg")) {
+    return "cover";
+  }
+  if (image?.classList?.contains?.("content-poster")) {
+    const card = image.closest?.(".home-collection-card, .home-poster-card, .home-content-card");
+    if (card) {
+      return card.classList?.contains?.("home-collection-card") ? "fill" : "cover";
+    }
+    if (image.closest?.(".home-row, .home-modern-row, .home-grid-section, .home-row-continue")) {
+      return "cover";
+    }
+  }
   try {
     return String(globalThis.getComputedStyle(image)?.objectFit || "").trim();
   } catch (_) {
@@ -514,7 +536,29 @@ const MAX_VISIBLE_COMPLETIONS_PER_FRAME = 1;
 const OFFSCREEN_IDLE_TIMEOUT_MS = 250;
 const OFFSCREEN_FALLBACK_DELAY_MS = 32;
 
+// On 4-core TVs, keep 1 in-flight slot per worker (max 2 concurrent decodes
+// across 2 workers) so 2 full CPU cores remain free for Chromium's Compositor
+// and Main Thread.
+export function artworkWorkerJobSlots(cores, isTvRuntime = false) {
+  const value = Number(cores) || 4;
+  if (isTvRuntime && value <= 4) {
+    return 1;
+  }
+  return WORKER_JOB_SLOTS;
+}
+
+function workerJobSlots() {
+  return artworkWorkerJobSlots(
+    globalThis.navigator?.hardwareConcurrency,
+    Boolean(getTvRuntimePerformanceProfile()?.isTvRuntime)
+  );
+}
+
 function isCameraScrolling() {
+  const count = globalThis.__nuvioActiveCameraScrollCount;
+  if (typeof count === "number") {
+    return count > 0;
+  }
   try {
     return Boolean(globalThis.document?.querySelector?.(".is-camera-scrolling"));
   } catch (_) {
@@ -556,7 +600,7 @@ function flushVisibleCompletions(state) {
       continue;
     }
     if (entry.job.waiters === 1 && entry.job.isStale?.()) {
-      entry.job.settle(null, "stale");
+      entry.job.settle(null, entry.ok ? "stale" : entry.reason);
       continue;
     }
     entry.job.settle(entry.ok ? entry.payload : null, entry.reason);
@@ -582,7 +626,7 @@ function flushOffscreenCompletion(state) {
       continue;
     }
     if (entry.job.waiters === 1 && entry.job.isStale?.()) {
-      entry.job.settle(null, "stale");
+      entry.job.settle(null, entry.ok ? "stale" : entry.reason);
       continue;
     }
     entry.job.settle(entry.ok ? entry.payload : null, entry.reason);
@@ -645,6 +689,7 @@ function createPool({ preferDataUrl = false } = {}) {
     offscreenTimer: null,
     nextId: 1,
     cache: new Map(),
+    cacheEntriesByUrl: new Map(),
     failed: new Map(),
     failedUrls: new Set(),
     inflight: new Map(),
@@ -685,16 +730,17 @@ function spawnWorker(state) {
       state.idle.push(worker);
     }
     if (job && !job.done) {
+      // Pace both rescaled payloads and fallback (ok: false) completions so
+      // non-rescalable/animated WebP/PNG collection covers never slam all
+      // fallback image.src assignments into a single frame or active scroll.
       const shouldPace =
         !state.disposed &&
-        ok &&
-        Boolean(payload) &&
         job.kind !== "logo" &&
         typeof globalThis.requestAnimationFrame === "function";
       if (!shouldPace) {
         job.settle(ok ? payload : null, reason);
       } else if (job.waiters === 1 && job.isStale?.()) {
-        job.settle(null, "stale");
+        job.settle(null, ok ? "stale" : reason);
       } else {
         const bucket = (job.priority ?? 2) === 0 ? state.pendingVisible : state.pendingOffscreen;
         bucket.push({ job, ok, payload, reason });
@@ -706,9 +752,10 @@ function spawnWorker(state) {
   worker.onerror = () => retireWorker(state, worker, "worker error");
   state.workers.push(worker);
   // Each job spends most of its time waiting on the network, and the worker
-  // handler is async, so two slots per worker overlap a download with the
-  // other job's decode (about OkHttp's five requests per host on Android).
-  for (let slot = 0; slot < WORKER_JOB_SLOTS; slot += 1) {
+  // handler is async, so non-4-core runtimes overlap a download with the other
+  // job's decode; 4-core TVs cap to 1 slot per worker to keep 2 cores free.
+  const slots = workerJobSlots();
+  for (let slot = 0; slot < slots; slot += 1) {
     state.idle.push(worker);
   }
   return true;
@@ -806,6 +853,45 @@ function pump(state) {
  * retained Home DOM still shows have to survive, so a job still running is
  * allowed to finish instead of being cut off mid-decode.
  */
+function indexCacheEntryByUrl(state, objectUrl, entry) {
+  if (!state?.cacheEntriesByUrl || !objectUrl) {
+    return;
+  }
+  const existing = state.cacheEntriesByUrl.get(objectUrl);
+  if (!existing) {
+    state.cacheEntriesByUrl.set(objectUrl, entry);
+  } else if (Array.isArray(existing)) {
+    existing.push(entry);
+  } else if (existing !== entry) {
+    state.cacheEntriesByUrl.set(objectUrl, [existing, entry]);
+  }
+}
+
+function unindexCacheEntryByUrl(state, objectUrl, entry) {
+  if (!state?.cacheEntriesByUrl || !objectUrl) {
+    return;
+  }
+  const existing = state.cacheEntriesByUrl.get(objectUrl);
+  if (!existing) {
+    return;
+  }
+  if (existing === entry) {
+    state.cacheEntriesByUrl.delete(objectUrl);
+    return;
+  }
+  if (Array.isArray(existing)) {
+    const idx = existing.indexOf(entry);
+    if (idx >= 0) {
+      existing.splice(idx, 1);
+    }
+    if (existing.length === 0) {
+      state.cacheEntriesByUrl.delete(objectUrl);
+    } else if (existing.length === 1) {
+      state.cacheEntriesByUrl.set(objectUrl, existing[0]);
+    }
+  }
+}
+
 function suspendWorkers(state) {
   if (!state || state.disposed) {
     return;
@@ -825,6 +911,7 @@ function suspendWorkers(state) {
     if (String(entry.objectUrl).startsWith("blob:")) {
       URL.revokeObjectURL(entry.objectUrl);
     }
+    unindexCacheEntryByUrl(state, entry.objectUrl, entry);
     state.cache.delete(key);
   });
 }
@@ -901,6 +988,7 @@ function trimCache(state) {
     if (String(entry.objectUrl).startsWith("blob:")) {
       URL.revokeObjectURL(entry.objectUrl);
     }
+    unindexCacheEntryByUrl(state, entry.objectUrl, entry);
     state.cache.delete(key);
   }
 }
@@ -1011,6 +1099,7 @@ function rescaleWithPool(state, url, { width, height, fit, priority = 2, isStale
       const objectUrl = typeof payload === "string" ? payload : URL.createObjectURL(payload);
       const entry = { objectUrl, uses: job.waiters };
       state.cache.set(key, entry);
+      indexCacheEntryByUrl(state, objectUrl, entry);
       trimCache(state);
       resolve(objectUrl);
     };
@@ -1131,15 +1220,18 @@ function releaseFromPool(state, objectUrl) {
   if (!state || (!value.startsWith("blob:") && !value.startsWith("data:"))) {
     return;
   }
-  for (const entry of state.cache.values()) {
-    if (entry.objectUrl === objectUrl) {
-      entry.uses = Math.max(0, entry.uses - 1);
-      // Release is the point where the LRU can actually reclaim the slot; the
-      // next artwork request would otherwise be the first call to trim again.
-      trimCache(state);
-      return;
-    }
+  const hit = state.cacheEntriesByUrl?.get(objectUrl);
+  if (!hit) {
+    return;
   }
+  const entry = Array.isArray(hit) ? hit.find((candidate) => candidate.uses > 0) || hit[0] : hit;
+  if (!entry) {
+    return;
+  }
+  entry.uses = Math.max(0, entry.uses - 1);
+  // Release is the point where the LRU can actually reclaim the slot; the
+  // next artwork request would otherwise be the first call to trim again.
+  trimCache(state);
 }
 
 /** Mark a rescaled url as no longer painted so its slot can be reclaimed. */
@@ -1183,6 +1275,7 @@ function resetPool(state) {
   });
   URL.revokeObjectURL(state.workerUrl);
   state.cache.clear();
+  state.cacheEntriesByUrl?.clear?.();
   state.jobs.clear();
   state.inflight.clear();
   state.logoInflight?.clear();

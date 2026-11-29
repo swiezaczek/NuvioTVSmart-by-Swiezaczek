@@ -190,7 +190,6 @@ export function createStreamScreenMethods09() {
         this.applyAddonFilterDomState(filtered, allStreams);
       }
 
-      this.restoreScrollPosition();
       this.hydrateVisibleStreamBadges();
       this.bindAddonLogoFallbacks();
       const headerLogo = this.container.querySelector(".stream-route-logo");

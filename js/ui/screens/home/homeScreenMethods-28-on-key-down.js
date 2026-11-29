@@ -41,18 +41,23 @@ export function createHomeScreenMethods28() {
       }
       if (Platform.isBackEvent(event)) {
         event.preventDefault?.();
+        this.flushDeferredNativeFocus?.();
         this.consumeBackRequest();
         return;
       }
       if (this.layoutPrefs?.modernSidebar && !this.sidebarExpanded) {
         if (code === 40) {
-          this.pillIconOnly = true;
           this.cancelModernSidebarPillAutoCollapse();
-          setModernSidebarPillIconOnly(this.container, true);
+          if (!this.pillIconOnly) {
+            this.pillIconOnly = true;
+            setModernSidebarPillIconOnly(this.container, true);
+          }
         } else if (code === 38) {
           const wasIconOnly = Boolean(this.pillIconOnly);
-          this.pillIconOnly = false;
-          setModernSidebarPillIconOnly(this.container, false);
+          if (wasIconOnly) {
+            this.pillIconOnly = false;
+            setModernSidebarPillIconOnly(this.container, false);
+          }
           this.scheduleModernSidebarPillAutoCollapse({ restart: wasIconOnly });
         }
       }
@@ -84,6 +89,9 @@ export function createHomeScreenMethods28() {
       if (handledNavigation) {
         event?.stopPropagation?.();
         return;
+      }
+      if (code === 13) {
+        this.flushDeferredNativeFocus?.();
       }
       const isHomeHoldTarget = this.isHomeHoldTarget(currentFocusedNode);
       if (code === 13 && isHomeHoldTarget) {
@@ -130,6 +138,7 @@ export function createHomeScreenMethods28() {
       if (this._homeHoldDialog) {
         return true;
       }
+      this.flushDeferredNativeFocus?.();
       const keyCode = Number(event?.keyCode || 0);
       const direction = getDirectionFromKeyCode(keyCode);
       if (direction && this.lastDirectionalKeyAtByDirection) {
@@ -164,6 +173,7 @@ export function createHomeScreenMethods28() {
       }
     },
     consumeBackRequest() {
+      this.flushDeferredNativeFocus?.();
       if (this._homeHoldDialog) {
         this._homeHoldDialog.destroy();
         if (this.continueWatchingMenu) {

@@ -1,0 +1,700 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+const stripModule = (source) =>
+  source
+    .replace(/^import [\s\S]*?from\s+["'][^"']+["'];\r?\n/gm, "")
+    .replace(/^import\s+["'][^"']+["'];\r?\n/gm, "")
+    .replace(/^export /gm, "");
+
+const [
+  router01Source,
+  router02Source,
+  router03Source,
+  stream02Source,
+  stream03Source,
+  stream09Source,
+  stream11Source
+] = await Promise.all(
+  [
+    "./routerMethods-01-get-route-state-key.js",
+    "./routerMethods-02-complete-route-return-back-guard.js",
+    "./routerMethods-03-back.js",
+    "../screens/stream/streamScreenMethods-02-measure-stream-virtual-rows.js",
+    "../screens/stream/streamScreenMethods-03-mount.js",
+    "../screens/stream/streamScreenMethods-09-render.js",
+    "../screens/stream/streamScreenMethods-11-cleanup.js"
+  ].map(async (relPath) => stripModule(await readFile(new URL(relPath, import.meta.url), "utf8")))
+);
+
+function loadFactory(source, factoryName, internals, globals = {}) {
+  const sandbox = {
+    internals,
+    console,
+    Date,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Array,
+    Math,
+    Set,
+    Map,
+    WeakMap,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    ...globals
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${source}\nglobalThis.__factory = ${factoryName};`, sandbox);
+  return sandbox.__factory;
+}
+
+function createFakeTimers() {
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    timers,
+    setTimeout(fn, delay) {
+      const id = nextId++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    runAll() {
+      const entries = Array.from(timers.entries());
+      timers.clear();
+      for (const [, entry] of entries) {
+        entry.fn();
+      }
+    }
+  };
+}
+
+function createMockHistory({
+  mode = "async",
+  popstateDelayMs = 15,
+  onBack = null,
+  onGo = null
+} = {}) {
+  const entries = [];
+  const listeners = [];
+  let index = -1;
+
+  const dispatchIndex = (nextIndex) => {
+    index = nextIndex;
+    const nextState = entries[index];
+    const dispatch = () => {
+      listeners.slice().forEach((listener) => {
+        void listener({ state: nextState });
+      });
+    };
+    if (mode === "sync") {
+      dispatch();
+    } else {
+      setTimeout(dispatch, popstateDelayMs);
+    }
+  };
+
+  return {
+    entries,
+    listeners,
+    replaceCalls: [],
+    backCalls: 0,
+    goCalls: [],
+    get index() {
+      return index;
+    },
+    get state() {
+      return index >= 0 ? entries[index] : null;
+    },
+    replaceState(state) {
+      this.replaceCalls.push(state);
+      if (index < 0) {
+        entries.push(state);
+        index = 0;
+      } else {
+        entries[index] = state;
+      }
+    },
+    pushState(state) {
+      entries.splice(index + 1);
+      entries.push(state);
+      index = entries.length - 1;
+    },
+    back() {
+      this.backCalls += 1;
+      onBack?.();
+      if (mode === "swallow" || index <= 0) {
+        return;
+      }
+      dispatchIndex(index - 1);
+    },
+    go(delta) {
+      this.goCalls.push(delta);
+      onGo?.(delta);
+      if (mode === "swallow") {
+        return;
+      }
+      const nextIndex = index + Number(delta || 0);
+      if (nextIndex < 0 || nextIndex >= entries.length) {
+        return;
+      }
+      dispatchIndex(nextIndex);
+    }
+  };
+}
+
+function createRouterHarness({ historyOptions = {}, guardMs = 40 } = {}) {
+  const history = createMockHistory(historyOptions);
+  const window = {
+    history,
+    addEventListener: (name, listener) => {
+      if (name === "popstate") history.listeners.push(listener);
+    }
+  };
+  const internals = {
+    Platform: { isWebOS: () => false, isTizen: () => true, exitApp: () => {} },
+    TizenCapabilities: { canUsePlugins: () => true },
+    LocalStore: { get: (_key, fallback) => fallback, set: () => {}, remove: () => {} },
+    RouteStateStore: { clear: () => {}, get: () => null, set: () => {} },
+    ROUTER_PERF_DEBUG: false,
+    routerPerfNow: () => 0,
+    logRouterPerf: () => {},
+    markBootTiming: () => {},
+    NON_BACKSTACK_ROUTES: new Set(),
+    openPendingLaunchDeepLink: async () => {},
+    WEBOS_RESUME_ROUTE_KEY: "k",
+    WEBOS_RESUME_ROUTE_TTL_MS: 1000,
+    TIZEN_ROUTE_RETURN_BACK_GUARD_MS: guardMs,
+    WEBOS_NON_RESTORABLE_ROUTES: new Set(),
+    getStackEntryRoute: (entry) => (typeof entry === "string" ? entry : String(entry?.route || "")),
+    getStackEntryParams: (entry) => (typeof entry === "string" ? {} : entry?.params || {}),
+    resolvePendingHistoryReturnParams: (pending, state, entry) => ({
+      ...(entry?.params || {}),
+      ...(state?.params || {}),
+      ...(pending?.params || {})
+    })
+  };
+  const makeScreen = () => ({
+    mountCalls: [],
+    cleanupCalls: 0,
+    mount: async function (params, context) {
+      this.mountCalls.push({ params, context });
+    },
+    cleanup: function () {
+      this.cleanupCalls += 1;
+    },
+    consumeBackRequest: () => false
+  });
+  const router = {
+    current: null,
+    currentParams: {},
+    stack: [],
+    historyInitialized: false,
+    webOsHomeBackGuardInitialized: false,
+    popstateBound: false,
+    suppressPopstateUntil: 0,
+    skipConsumeNextPopstate: false,
+    ignoreNextPopstate: false,
+    routeReturnBackGuardActive: false,
+    routeReturnBackGuardUntil: 0,
+    routeReturnBackGuardNavigationId: 0,
+    pendingHistoryReturn: null,
+    pendingPostPlayNavigation: null,
+    routes: {
+      home: makeScreen(),
+      detail: makeScreen(),
+      stream: makeScreen(),
+      player: makeScreen()
+    },
+    ...loadFactory(router01Source, "createRouterMethods01", internals, { window })(),
+    ...loadFactory(router02Source, "createRouterMethods02", internals, { window })(),
+    ...loadFactory(router03Source, "createRouterMethods03", internals, { window })()
+  };
+  router.init();
+  return { router, history, window };
+}
+
+test("Router.popToExistingRoute detaches trailer iframes and recovers via 220ms fallback when popstate never fires", async () => {
+  const order = [];
+  const { router, history } = createRouterHarness({
+    historyOptions: {
+      mode: "swallow",
+      onBack: () => order.push("history.back"),
+      onGo: (delta) => order.push(`history.go:${delta}`)
+    }
+  });
+  router.routes.stream.clearHomeTrailerLayers = () => order.push("clearHomeTrailerLayers");
+  router.routes.player.stopTrailerPlaybackForNavigation = () =>
+    order.push("stopTrailerPlaybackForNavigation");
+
+  await router.navigate("home", {});
+  await router.navigate("detail", { itemId: "tt100", itemType: "movie", originalParam: "keep" });
+  await router.navigate("stream", { itemId: "tt100", itemType: "movie" });
+  const detailMountsBefore = router.routes.detail.mountCalls.length;
+
+  const popped = router.popToExistingRoute("detail", { itemId: "tt100", itemType: "movie" });
+  assert.equal(popped, true);
+  assert.deepEqual(
+    order,
+    ["clearHomeTrailerLayers", "history.back"],
+    "trailer iframes must be detached before window.history.back()"
+  );
+  assert.ok(router.pendingHistoryReturn, "pendingHistoryReturn should be armed immediately");
+
+  await new Promise((resolve) => setTimeout(resolve, 310));
+
+  assert.equal(router.pendingHistoryReturn, null, "fallback must clear pendingHistoryReturn");
+  assert.equal(router.current, "detail", "fallback must navigate back to detail");
+  assert.deepEqual(
+    router.stack.map((entry) => entry.route),
+    ["home"],
+    "fallback must splice stack back to targetStackIndex"
+  );
+  assert.equal(router.routes.detail.mountCalls.length, detailMountsBefore + 1);
+  assert.equal(router.routes.detail.mountCalls.at(-1).context.isBackNavigation, true);
+  assert.equal(router.routes.detail.mountCalls.at(-1).params.originalParam, "keep");
+  assert.equal(history.state?.route, "detail", "fallback must replaceHistory to target route");
+
+  // Late popstate arriving after the fallback must not double-mount detail.
+  for (const listener of history.listeners) {
+    await listener({ state: { route: "detail", params: { itemId: "tt100" } } });
+  }
+  assert.equal(router.routes.detail.mountCalls.length, detailMountsBefore + 1);
+
+  // Multi-step player -> detail (skipping intermediate stream) via history.go(-2).
+  order.length = 0;
+  await router.navigate("stream", { itemId: "tt100", itemType: "movie" });
+  await router.navigate("player", { itemId: "tt100", itemType: "movie" });
+  const detailMountsBeforeMulti = router.routes.detail.mountCalls.length;
+
+  const multiPopped = router.popToExistingRoute(
+    "detail",
+    { itemId: "tt100", itemType: "movie", resumePositionMs: 42000 },
+    { allowSingleIntermediateRoute: true }
+  );
+  assert.equal(multiPopped, true);
+  assert.deepEqual(order, ["stopTrailerPlaybackForNavigation", "history.go:-2"]);
+
+  await new Promise((resolve) => setTimeout(resolve, 310));
+
+  assert.equal(router.current, "detail");
+  assert.equal(router.pendingHistoryReturn, null);
+  assert.deepEqual(
+    router.stack.map((entry) => entry.route),
+    ["home"]
+  );
+  assert.equal(router.routes.detail.mountCalls.length, detailMountsBeforeMulti + 1);
+  assert.equal(router.routes.detail.mountCalls.at(-1).params.resumePositionMs, 42000);
+});
+
+test("Router.popToExistingRoute cancels 220ms fallback when popstate fires normally or navigate supersedes it", async () => {
+  const { router } = createRouterHarness({
+    historyOptions: { mode: "async", popstateDelayMs: 15 }
+  });
+  await router.navigate("home", {});
+  await router.navigate("detail", { itemId: "tt200", itemType: "movie" });
+  await router.navigate("stream", { itemId: "tt200", itemType: "movie" });
+
+  let detailMountCount = 0;
+  router.routes.detail.mount = async () => {
+    detailMountCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 260));
+  };
+
+  assert.equal(router.popToExistingRoute("detail", { itemId: "tt200" }), true);
+  await new Promise((resolve) => setTimeout(resolve, 380));
+  assert.equal(router.current, "detail");
+  assert.equal(detailMountCount, 1, "normal popstate must cancel fallback and mount detail once");
+
+  // Superseded by direct navigate() while popstate is swallowed.
+  const { router: router2 } = createRouterHarness({
+    historyOptions: { mode: "swallow" }
+  });
+  await router2.navigate("home", {});
+  await router2.navigate("detail", { itemId: "tt201", itemType: "movie" });
+  await router2.navigate("stream", { itemId: "tt201", itemType: "movie" });
+
+  assert.equal(router2.popToExistingRoute("detail", { itemId: "tt201" }), true);
+  await router2.navigate("player", { itemId: "tt201" });
+  assert.equal(
+    router2.pendingHistoryReturn,
+    null,
+    "navigate() must clear superseded pending return"
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(router2.current, "player", "cancelled fallback must not pull user away from player");
+});
+
+test("FocusEngine recovers from missed Back keyup after 600ms while blocking repeats and same-press aliases", async () => {
+  const docListeners = new Map();
+  const windowListeners = new Map();
+  const record = (map) => (type, listener) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(listener);
+  };
+
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevPlatform = globalThis.__NUVIO_PLATFORM__;
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  globalThis.document = {
+    hidden: false,
+    webkitHidden: false,
+    visibilityState: "visible",
+    activeElement: null,
+    body: { classList: { contains: () => false } },
+    documentElement: { classList: { add() {} } },
+    addEventListener: record(docListeners),
+    contains: () => true
+  };
+  globalThis.window = { addEventListener: record(windowListeners) };
+  globalThis.__NUVIO_PLATFORM__ = "browser";
+  Object.defineProperty(globalThis, "navigator", {
+    value: { userAgent: "Mozilla/5.0" },
+    configurable: true
+  });
+
+  const { FocusEngine } = await import("./focusEngine.js");
+  const { Router } = await import("./routerState.js");
+
+  const origGetCurrentScreen = Router.getCurrentScreen;
+  const origBack = Router.back;
+  const origConsumeGuard = Router.consumeRouteReturnBackGuard;
+  const origSuppress = Router.suppressNextPopstate;
+  const origDateNow = Date.now;
+
+  let backs = 0;
+  let fakeNow = 10_000;
+  Date.now = () => fakeNow;
+
+  Router.getCurrentScreen = () => ({});
+  Router.back = () => {
+    backs += 1;
+  };
+  Router.consumeRouteReturnBackGuard = () => false;
+  Router.suppressNextPopstate = () => {};
+
+  FocusEngine.init();
+  FocusEngine.lastBackHandledAt = 0;
+  FocusEngine.resetActiveKeys();
+
+  const dispatchDoc = (type, event) => {
+    for (const listener of docListeners.get(type) || []) listener(event);
+  };
+  const backEvent = ({ key = "XF86Back", keyCode = 10009, repeat = false } = {}) => ({
+    key,
+    keyCode,
+    repeat,
+    timeStamp: fakeNow,
+    target: {},
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {}
+  });
+
+  try {
+    // 1. Initial Back keydown succeeds and latches.
+    dispatchDoc("keydown", backEvent({ keyCode: 10009, repeat: false }));
+    assert.equal(backs, 1);
+    assert.equal(FocusEngine.activeBackKeyIdentities.has("back"), true);
+
+    // 2. Duplicate same-press alias within 600ms is blocked even with repeat=false.
+    fakeNow += 300;
+    dispatchDoc("keydown", backEvent({ key: "Back", keyCode: 461, repeat: false }));
+    assert.equal(backs, 1, "same-press alias within 600ms must be suppressed");
+
+    // 3. Held Back key (repeat=true) stays blocked even past 600ms.
+    fakeNow += 400;
+    dispatchDoc("keydown", backEvent({ keyCode: 10009, repeat: true }));
+    assert.equal(backs, 1, "held repeat Back must stay blocked past 600ms");
+
+    fakeNow += 500;
+    dispatchDoc("keydown", backEvent({ keyCode: 10009, repeat: true }));
+    assert.equal(backs, 1, "continued repeat Back must keep refreshing latch and stay blocked");
+
+    // 4. Dropped keyup: a fresh non-repeat Back press >= 600ms after latch recovers!
+    fakeNow += 600;
+    dispatchDoc("keydown", backEvent({ keyCode: 10009, repeat: false }));
+    assert.equal(backs, 2, "stale Back latch from missed keyup must expire at >= 600ms");
+
+    // 5. Normal keyup clears the latch immediately so next Back works right after debounce.
+    fakeNow += 50;
+    dispatchDoc("keyup", backEvent({ keyCode: 10009, repeat: false }));
+    assert.equal(FocusEngine.activeBackKeyIdentities.has("back"), false);
+    assert.equal(FocusEngine.backKeyLatchedAt, 0);
+
+    fakeNow += 260;
+    dispatchDoc("keydown", backEvent({ keyCode: 10009, repeat: false }));
+    assert.equal(backs, 3, "normal keyup + debounce allows immediate next Back");
+  } finally {
+    Date.now = origDateNow;
+    Router.getCurrentScreen = origGetCurrentScreen;
+    Router.back = origBack;
+    Router.consumeRouteReturnBackGuard = origConsumeGuard;
+    Router.suppressNextPopstate = origSuppress;
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+    globalThis.__NUVIO_PLATFORM__ = prevPlatform;
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, "navigator", prevNavigator);
+    }
+  }
+});
+
+test("StreamScreen clears back latch on cleanup, safety timeout, and pop/navigate failure", () => {
+  const fakeTimers = createFakeTimers();
+  let popResult = true;
+  let popShouldThrow = false;
+  let navigateCalls = 0;
+
+  const internals = {
+    Router: {
+      popToExistingRoute: () => {
+        if (popShouldThrow) throw new Error("pop failed");
+        return popResult;
+      },
+      navigate: async () => {
+        navigateCalls += 1;
+      }
+    },
+    ScreenUtils: { hide() {} },
+    streamRepository: { setLocalPluginSearchPaused() {} },
+    addonRepository: {},
+    PlayerSettingsStore: { get: () => ({}) },
+    DirectDebridStreamPreparer: {},
+    directDebridPreparationKey: () => "",
+    StreamBadgeSettingsStore: { snapshot: () => ({}) },
+    getCachedAddonLogoDisplayUrl: () => "",
+    hasFailedAddonLogo: () => false,
+    normalizeAddonLogoUrl: () => "",
+    preloadAddonLogoImages: async () => {},
+    resolveAddonLogo: () => "",
+    findStreamVirtualIndex: () => -1,
+    getStreamScrollTopForIndex: () => 0,
+    clamp: (v, min, max) => Math.max(min, Math.min(max, v)),
+    normalizeType: (t) => String(t || "movie")
+  };
+
+  const methods02 = loadFactory(stream02Source, "createStreamScreenMethods02", internals, {
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout
+  })();
+  const methods11 = loadFactory(stream11Source, "createStreamScreenMethods11", internals, {
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout
+  })();
+
+  const screen = {
+    ...methods02,
+    ...methods11,
+    params: { itemId: "tt300", itemType: "movie" },
+    streamBackNavigationInProgress: false,
+    unbindStreamParty() {},
+    cancelAutoPlayCountdown() {},
+    cancelAutoPlaySelectionWait() {},
+    cancelScheduledRender() {},
+    stopStreamVirtualization() {}
+  };
+
+  // 1. Latch sets guard timer, blocks immediate duplicate, and auto-clears on 1000ms timer.
+  assert.equal(screen.navigateBackFromStream(), "history");
+  assert.equal(screen.streamBackNavigationInProgress, true);
+  assert.equal(fakeTimers.timers.size, 1);
+  assert.equal(Array.from(fakeTimers.timers.values())[0].delay, 1000);
+  assert.equal(
+    screen.navigateBackFromStream(),
+    "history",
+    "duplicate Back while in progress is absorbed"
+  );
+
+  fakeTimers.runAll();
+  assert.equal(
+    screen.streamBackNavigationInProgress,
+    false,
+    "1000ms safety timer must clear streamBackNavigationInProgress"
+  );
+
+  // 2. cleanup() resets latch and cancels pending guard timer.
+  assert.equal(screen.navigateBackFromStream(), "history");
+  assert.equal(screen.streamBackNavigationInProgress, true);
+  assert.equal(fakeTimers.timers.size, 1);
+  screen.cleanup();
+  assert.equal(screen.streamBackNavigationInProgress, false);
+  assert.equal(fakeTimers.timers.size, 0, "cleanup() must cancel pending back guard timer");
+
+  // 3. Synchronous throw inside popToExistingRoute clears latch and returns false.
+  popShouldThrow = true;
+  const prevWarn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal(screen.navigateBackFromStream(), false);
+  } finally {
+    console.warn = prevWarn;
+  }
+  assert.equal(screen.streamBackNavigationInProgress, false);
+  assert.equal(fakeTimers.timers.size, 0);
+
+  // 4. Fallback to Router.navigate works when popToExistingRoute returns false.
+  popShouldThrow = false;
+  popResult = false;
+  assert.equal(screen.navigateBackFromStream(), true);
+  assert.equal(navigateCalls, 1);
+  screen.cleanup();
+});
+
+test("StreamScreen render restores scroll position once and mount defers loadStreams by 1 rAF with cleanup cancel", async () => {
+  let restoreCalls = 0;
+  const renderInternals = {
+    Router: { getCurrent: () => "stream" },
+    ScreenUtils: { indexFocusables() {} },
+    contentTextDirection: () => "ltr",
+    DebridSettingsStore: { get: () => ({ streamBadgesEnabled: false }) },
+    StreamBadgeSettingsStore: { snapshot: () => ({ showAddonLogo: false }) },
+    rememberFailedAddonLogo() {},
+    Environment: { isWebOS: () => false, isTizen: () => true },
+    findStreamVirtualIndex: () => -1,
+    STREAM_BADGE_WINDOW_ROWS: 8,
+    t: (k) => k,
+    isPerformanceConstrainedRuntime: () => false,
+    escapeHtml: (s) => String(s ?? ""),
+    renderStreamBadgeContents: () => ""
+  };
+  const methods09 = loadFactory(stream09Source, "createStreamScreenMethods09", renderInternals, {
+    bindCachedBadgeImages() {}
+  })();
+  const renderScreen = {
+    ...methods09,
+    container: { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] },
+    params: {},
+    focusState: { zone: "filter", index: 1 },
+    listScrollTop: 120,
+    streamUserMovedFocus: false,
+    streamVirtualFocusReset: false,
+    autoResumeUiActive: false,
+    cancelScheduledRender() {},
+    getHeaderMeta: () => ({
+      isSeries: false,
+      title: "Test",
+      subtitle: "",
+      episodeLabel: "",
+      detailLine: "",
+      resumeLabel: ""
+    }),
+    getBackdropUrl: () => "",
+    buildSourceChipMarkup: () => "",
+    getFilteredStreams: () => [],
+    hasPendingSourceLoads: () => false,
+    shouldUseStreamVirtualization: () => false,
+    renderContinueWatchingResumeOverlay: () => "",
+    renderAutoPlayOverlay: () => "",
+    restoreScrollPosition() {
+      restoreCalls += 1;
+    },
+    hydrateVisibleStreamBadges() {},
+    bindAddonLogoFallbacks() {},
+    applyFocus() {},
+    bindListScrollState() {}
+  };
+  renderScreen.render();
+  assert.equal(
+    restoreCalls,
+    1,
+    "StreamScreen.render() must call restoreScrollPosition() once, not twice"
+  );
+
+  // Verify mount() defers loadStreams() by 1 rAF and cleanup() cancels it before firing.
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  const cancelledRafs = [];
+  let currentRoute = "stream";
+  const mountInternals = {
+    Router: { getCurrent: () => currentRoute },
+    ScreenUtils: { show() {}, hide() {} },
+    streamRepository: { setLocalPluginSearchPaused() {} },
+    PlayerSettingsStore: { get: () => ({}) },
+    StreamPreferencesStore: { getValid: () => null },
+    StreamBadgeSettingsStore: { snapshot: () => ({ showAddonLogo: false }) },
+    ensureWebOsImageProxyReady: async () => {},
+    onWebOsImageProxyReady: () => () => {},
+    clearFailedAddonLogos() {},
+    normalizeAddonLogoLookup: (v) => v,
+    preloadAddonLogoImages: async () => {},
+    Environment: { isWebOS: () => false, isTizen: () => true },
+    ensureAddonLogoImageProxyReady: async () => {}
+  };
+  const rafGlobals = {
+    activeStreamLinkProfile: () => "default",
+    document: { getElementById: () => ({ id: "stream" }) },
+    requestAnimationFrame: (fn) => {
+      const id = nextRafId++;
+      rafQueue.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      cancelledRafs.push(id);
+      rafQueue.delete(id);
+    }
+  };
+  const methods03 = loadFactory(
+    stream03Source,
+    "createStreamScreenMethods03",
+    mountInternals,
+    rafGlobals
+  )();
+  const methods11 = loadFactory(
+    stream11Source,
+    "createStreamScreenMethods11",
+    mountInternals,
+    rafGlobals
+  )();
+
+  const loadCalls = [];
+  let renderCount = 0;
+  const mountScreen = {
+    ...methods03,
+    ...methods11,
+    bindStreamParty() {},
+    unbindStreamParty() {},
+    stopStreamVirtualization() {},
+    cancelAutoPlayCountdown() {},
+    cancelAutoPlaySelectionWait() {},
+    cancelScheduledRender() {},
+    tryResumeCachedStreamLink: () => false,
+    render() {
+      renderCount += 1;
+    },
+    loadStreams(opts) {
+      loadCalls.push(opts);
+    }
+  };
+
+  await mountScreen.mount({ itemId: "tt400", itemType: "movie" });
+  assert.equal(renderCount, 1, "mount() must paint initial loading shell synchronously");
+  assert.equal(loadCalls.length, 0, "loadStreams() must be deferred by 1 rAF");
+  assert.equal(rafQueue.size, 1);
+
+  // Immediate Back / cleanup cancels the deferred loadStreams frame cleanly.
+  mountScreen.cleanup();
+  assert.equal(cancelledRafs.length, 1);
+  assert.equal(rafQueue.size, 0);
+  assert.equal(loadCalls.length, 0, "cleanup() before rAF must prevent loadStreams() from running");
+
+  // Re-mount and let the rAF run normally.
+  await mountScreen.mount({ itemId: "tt400", itemType: "movie" });
+  assert.equal(rafQueue.size, 1);
+  for (const [, fn] of Array.from(rafQueue.entries())) {
+    rafQueue.clear();
+    fn();
+  }
+  assert.equal(loadCalls.length, 1, "deferred loadStreams() runs on next animation frame");
+  assert.deepEqual({ ...loadCalls[0] }, { forceRefresh: false });
+});

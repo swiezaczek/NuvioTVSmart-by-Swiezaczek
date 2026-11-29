@@ -10,9 +10,12 @@ import { chunkHomeGridCards } from "./homeScreenHelpers-14-get-home-grid-column-
 
 // Bounded TV runtimes decode the overlay after the focus frame instead of inside it.
 const MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS = 380;
+// TV runtimes (Tizen/webOS) wait past normal ~750ms vertical stepping so passing
+// collection rows does not launch multi-frame animated WebP software decodes.
+const TV_RUNTIME_COLLECTION_GIF_DWELL_DELAY_MS = 850;
 
 export function createHomeScreenMethods18() {
-  const { HOME_PERF_DEBUG, homePerfNow, logHomePerf, groupNodesByOffsetTop } = internals;
+  const { HOME_PERF_DEBUG, homePerfNow, logHomePerf, groupNodesByOffsetTop, Platform, getTvRuntimePerformanceProfile } = internals;
 
   return {
     focusNode(current, target, direction = null, inputMeta = null) {
@@ -23,9 +26,33 @@ export function createHomeScreenMethods18() {
         return false;
       }
       this.refreshPendingHomeTrailerCleanup();
-      this.homeRowWindow?.ensureReady(target);
       const focusStart = HOME_PERF_DEBUG ? homePerfNow() : 0;
       const scrollAdjustments = this.getExpandedPosterScrollAdjustments(current, target, direction);
+      const isVerticalMove = direction === "up" || direction === "down";
+      const targetNavCol = Number(target?.dataset?.navCol || 0);
+      const targetRowSection = target.closest?.(".home-modern-row, .home-row, .home-grid-section, .home-row-continue") || null;
+      // Read track.scrollLeft BEFORE homeRowWindow unpark/park writes and .focused
+      // class mutations so keydown never forces a synchronous Blink layout of a
+      // newly unparked subtree.
+      const targetTrack =
+        this.layoutMode === "modern" && isVerticalMove && !scrollAdjustments.horizontal && targetNavCol === 0
+          ? target?.closest?.(".home-track") || null
+          : null;
+      const targetTrackScrollLeft = targetTrack
+        ? targetRowSection?.classList?.contains?.("home-row-parked")
+          ? Number.isFinite(targetTrack.__nuvioParkedScrollLeft)
+            ? targetTrack.__nuvioParkedScrollLeft
+            : 0
+          : Number(targetTrack.scrollLeft || 0)
+        : null;
+      if (targetRowSection && typeof this.homeRowWindow?.focusSection === "function") {
+        const focusedSection = this.homeRowWindow.focusSection(targetRowSection);
+        if (!focusedSection && targetRowSection.classList?.contains?.("home-row-parked")) {
+          this.homeRowWindow.ensureReady?.(target);
+        }
+      } else {
+        this.homeRowWindow?.ensureReady?.(target);
+      }
       const shouldInstantCollapseExpandedPoster =
         this.layoutMode === "modern" && (direction === "left" || direction === "right" || this.shouldUseImmediateFocusScroll());
       if (this.layoutMode === "modern" && this.expandedPosterNode && this.expandedPosterNode !== target) {
@@ -35,8 +62,26 @@ export function createHomeScreenMethods18() {
       }
       current.classList.remove("focused");
       target.classList.add("focused");
-      this.focusWithoutAutoScroll(target, { suppressDelegatedFocus: true });
       this.setCurrentFocusedNode(target);
+      const now = Date.now();
+      const lastNativeFocusAt = Object.prototype.hasOwnProperty.call(this, "lastNativeFocusAt") ? Number(this.lastNativeFocusAt || 0) : 0;
+      const ownDeferredTimer = Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTimer")
+        ? this.deferredNativeFocusTimer
+        : null;
+      const shouldDeferNativeFocus =
+        typeof this.scheduleDeferredNativeFocus === "function" &&
+        this.isMainNode(current) &&
+        this.isMainNode(target) &&
+        (Boolean(inputMeta?.repeat) || Boolean(ownDeferredTimer) || (lastNativeFocusAt > 0 && now - lastNativeFocusAt < 140)) &&
+        globalThis?.document?.activeElement?.tagName !== "IFRAME" &&
+        typeof setTimeout === "function";
+      if (shouldDeferNativeFocus) {
+        this.scheduleDeferredNativeFocus(target, 120);
+      } else {
+        this.cancelDeferredNativeFocus?.();
+        this.lastNativeFocusAt = now;
+        this.focusWithoutAutoScroll(target, { suppressDelegatedFocus: true });
+      }
       const deferHomeArtworkUntilSettle =
         direction === "up" ||
         direction === "down" ||
@@ -74,7 +119,9 @@ export function createHomeScreenMethods18() {
         const shouldDeferCollectionGif =
           deferHomeArtworkUntilSettle && (this.isPerformanceConstrained?.() || this.shouldUseBoundedHomeImageHydration?.());
         if (shouldDeferCollectionGif) {
-          this.collectionFocusGifTimer = setTimeout(hydrateFocusedCollection, MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS);
+          const isTvRuntime = Boolean(Platform?.isTizen?.() || Platform?.isWebOS?.() || getTvRuntimePerformanceProfile?.()?.isTvRuntime);
+          const collectionGifDelayMs = isTvRuntime ? TV_RUNTIME_COLLECTION_GIF_DWELL_DELAY_MS : MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS;
+          this.collectionFocusGifTimer = setTimeout(hydrateFocusedCollection, collectionGifDelayMs);
         } else if (typeof requestAnimationFrame === "function") {
           this.collectionFocusGifRaf = requestAnimationFrame(hydrateFocusedCollection);
         } else {
@@ -84,6 +131,7 @@ export function createHomeScreenMethods18() {
       this.setSidebarExpanded(this.isSidebarNode(target));
       if (this.isMainNode(target)) {
         this.lastMainFocus = target;
+        this.hasExternalViewportScrollSinceFocus = false;
         this.rememberMainRowFocus(target);
         const shouldDeferFocusEffects = this.shouldDeferContinueWatchingFocusEffects(target, direction, inputMeta);
         const usingDelayedCameraFollow = this.scheduleModernCameraFollow(target, direction, current, scrollAdjustments, inputMeta);
@@ -93,15 +141,8 @@ export function createHomeScreenMethods18() {
             : null;
         const targetMainAnchor = currentMainAnchor ? this.getMainFocusAnchor(target) : null;
         const sameModernRowAnchor = Boolean(currentMainAnchor && targetMainAnchor && currentMainAnchor === targetMainAnchor);
-        const isVerticalMove = direction === "up" || direction === "down";
-        const targetNavCol = Number(target?.dataset?.navCol || 0);
         const targetNavRowNodes = this.navModel?.rows?.[Number(target?.dataset?.navRow || 0)] || null;
-        const isVerticalAtTrackOrigin =
-          this.layoutMode === "modern" &&
-          isVerticalMove &&
-          !scrollAdjustments.horizontal &&
-          targetNavCol === 0 &&
-          Number(target?.closest?.(".home-track")?.scrollLeft || 0) <= 1;
+        const isVerticalAtTrackOrigin = targetTrackScrollLeft !== null && targetTrackScrollLeft <= 1;
         // A row with a single mounted card cannot be paginated by moving right,
         // so only skip the redundant origin fetch when another card exists.
         const canSkipOriginPagination =
@@ -275,15 +316,29 @@ export function createHomeScreenMethods18() {
       if (!this.lastMainFocus || !this.container?.contains(this.lastMainFocus) || !this.isMainNode(this.lastMainFocus)) {
         this.lastMainFocus = rows[0]?.[0] || null;
       }
+      this.mountedHomeTrailerLayers ||= new Set();
       this.syncHomeRowWindow();
     },
     prepareHomeRowsForRestore(state = null) {
       // Coming back to a kept Home DOM: the window was dropped in cleanup.
+      this.mountedHomeTrailerLayers ||= new Set();
       this.syncHomeRowWindow();
       const rowKeys = Object.entries(state?.trackStates || {})
         .filter(([, scrollLeft]) => Number(scrollLeft) > 0)
         .map(([rowKey]) => rowKey);
       this.homeRowWindow?.ensureRowKeysReady([...rowKeys, state?.rowKey]);
+      if (state?.rowKey) {
+        const targetRowKey = String(state.rowKey);
+        const restoredSection =
+          this.navModel?.rowSectionByKey?.get?.(targetRowKey) ||
+          Array.from(this.container?.querySelectorAll?.(".home-modern-row, .home-row, .home-grid-section, .home-row-continue") || []).find(
+            (section) => String(section?.dataset?.rowKey || "") === targetRowKey
+          ) ||
+          null;
+        if (restoredSection) {
+          this.homeRowWindow?.focusSection?.(restoredSection);
+        }
+      }
     },
     syncHomeRowWindow() {
       const modern = this.layoutMode === "modern";

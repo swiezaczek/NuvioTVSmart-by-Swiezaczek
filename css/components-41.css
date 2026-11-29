@@ -139,6 +139,8 @@
     rgba(var(--bg-color-rgb-legacy), 0) 78%,
     rgba(var(--bg-color-rgb-legacy), 0) 100%
   );
+  transform: translateZ(0);
+  will-change: opacity;
   transition: opacity 800ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -175,6 +177,7 @@
   opacity: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style;
   padding: 0 0 clamp(116px, 12vh, 168px);
   box-sizing: border-box;
   scrollbar-width: none;

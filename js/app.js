@@ -32,10 +32,13 @@ import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
 import { PluginServiceClient } from "./platform/pluginServiceClient.js";
 import {
   getTvRuntimePerformanceProfile,
+  isModernTizenExemptFromAutoDemotion,
   resetTvRuntimePerformanceProfile
 } from "./platform/tvRuntimePerformance.js";
 import {
+  clearMeasuredTvTier,
   createFramePaceMonitor,
+  readForcedTvTier,
   storeMeasuredTvTier,
   TV_FRAME_PACE_POLICY
 } from "./platform/tvAdaptiveTier.js";
@@ -302,16 +305,25 @@ function applyPerformanceMode() {
   );
 }
 
-// A TV on the full profile is watched after every key press; one that cannot
-// hold its frame rate is moved to the constrained profile, now and on the next
-// launches of this build.
+// A TV on the full profile is watched after directional Home D-pad presses;
+// non-exempt sets that cannot hold their frame rate are moved to the
+// constrained profile, while modern Samsung Tizen sets run in telemetry-only
+// mode and can never auto-demote.
 function watchTvFramePace() {
   const profile = getTvRuntimePerformanceProfile();
-  if (!profile.isTvRuntime || profile.isPerformanceConstrained) {
+  if (!profile.isTvRuntime) {
     return;
   }
-  const FAST_BURST_KEY_GAP_MS = 380;
-  const FAST_BURST_SUPPRESS_MS = 450;
+  const forcedTier = readForcedTvTier();
+  const modernTizenExempt = isModernTizenExemptFromAutoDemotion(profile);
+  if (modernTizenExempt) {
+    clearMeasuredTvTier();
+  }
+  if (forcedTier === "full" || profile.isPerformanceConstrained) {
+    return;
+  }
+  const FAST_BURST_KEY_GAP_MS = 600;
+  const FAST_BURST_SUPPRESS_MS = 650;
   let lastHomeKeyAt = 0;
   let burstSuppressUntil = 0;
   const nowMs = () =>
@@ -323,29 +335,108 @@ function watchTvFramePace() {
       onKeyDown = null;
     }
   };
+  const isDirectionalDpadEvent = (event) => {
+    const code = Number(event?.keyCode || event?.which || 0);
+    if (code >= 37 && code <= 40) {
+      return true;
+    }
+    const key = String(event?.key || "");
+    return key === "ArrowLeft" || key === "ArrowUp" || key === "ArrowRight" || key === "ArrowDown";
+  };
+  const isHomeSidebarFocused = () => {
+    if (document.activeElement?.closest?.(".home-sidebar, .modern-sidebar-panel")) {
+      return true;
+    }
+    const screen = Router.getCurrentScreen?.();
+    if (screen) {
+      if (screen.sidebarExpanded) {
+        return true;
+      }
+      if (typeof screen.getCurrentFocusedNode === "function") {
+        const focusedNode = screen.getCurrentFocusedNode();
+        return Boolean(focusedNode?.closest?.(".home-sidebar, .modern-sidebar-panel"));
+      }
+    }
+    return Boolean(
+      document.querySelector?.(
+        ".home-sidebar .focusable.focused, .modern-sidebar-panel .focusable.focused"
+      )
+    );
+  };
+  const isHomeInlineTrailerActive = () => {
+    const screen = Router.getCurrentScreen?.();
+    const mountedLayers = screen?.mountedHomeTrailerLayers;
+    if (
+      mountedLayers &&
+      typeof mountedLayers.size === "number" &&
+      typeof mountedLayers[Symbol.iterator] === "function"
+    ) {
+      if (!mountedLayers.size) {
+        return false;
+      }
+      for (const layer of mountedLayers) {
+        if (!layer || layer.isConnected === false) {
+          continue;
+        }
+        if (layer.querySelector?.(".home-inline-trailer-frame")) {
+          return true;
+        }
+        const video = layer.querySelector?.(".home-inline-trailer-video");
+        if (video && video.isConnected !== false && !video.paused && !video.ended) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (document.querySelector?.(".home-inline-trailer-frame")) {
+      return true;
+    }
+    const videos = document.querySelectorAll?.(".home-inline-trailer-video, .home-shell video");
+    if (!videos) {
+      return false;
+    }
+    for (let index = 0; index < videos.length; index += 1) {
+      const video = videos[index];
+      if (video && !video.paused && !video.ended) {
+        return true;
+      }
+    }
+    return false;
+  };
   const shouldSampleHomeRoute = () => Router.getCurrent() === "home";
-  const shouldSampleFramePace = () => shouldSampleHomeRoute() && nowMs() >= burstSuppressUntil;
-  const isModernTizen = profile.platform === "tizen" && !profile.isLegacyTvRuntime;
+  const isHomePaceContextClear = () =>
+    !document.body?.classList?.contains("nuvio-modal-open") &&
+    !isHomeSidebarFocused() &&
+    !isHomeInlineTrailerActive();
+  const shouldSampleFramePace = () =>
+    shouldSampleHomeRoute() && isHomePaceContextClear() && nowMs() >= burstSuppressUntil;
   const pacePolicy = {
     ...TV_FRAME_PACE_POLICY,
-    slowLostMs: isModernTizen ? 90 : TV_FRAME_PACE_POLICY.slowLostMs,
-    consecutiveSlowWindows: 2
+    slowLostMs: modernTizenExempt ? 90 : TV_FRAME_PACE_POLICY.slowLostMs,
+    consecutiveSlowWindows: 2,
+    maxFrameIntervalMs: 250,
+    sampleMaxAgeMs: 30000
   };
   const monitor = createFramePaceMonitor({
     shouldSample: shouldSampleFramePace,
     policy: pacePolicy,
-    onSlow: (lostMs) => {
-      detachListener();
-      storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
-      resetTvRuntimePerformanceProfile();
-      applyPerformanceMode();
-      console.warn(`TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`);
-    }
+    telemetryOnly: modernTizenExempt,
+    onSlow: modernTizenExempt
+      ? () => {}
+      : (lostMs) => {
+          detachListener();
+          storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
+          resetTvRuntimePerformanceProfile();
+          applyPerformanceMode();
+          console.warn(
+            `TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`
+          );
+        }
   });
   // Readable from the remote inspector when a set's tier is in question.
   globalThis.__NUVIO_FRAME_PACE__ = monitor;
   onKeyDown = (event) => {
-    if (!shouldSampleHomeRoute()) {
+    if (!shouldSampleHomeRoute() || !isDirectionalDpadEvent(event)) {
       return;
     }
     const now = nowMs();
@@ -354,6 +445,9 @@ function watchTvFramePace() {
     lastHomeKeyAt = now;
     if (isFastRepeatOrBurst) {
       burstSuppressUntil = now + FAST_BURST_SUPPRESS_MS;
+      return;
+    }
+    if (!isHomePaceContextClear()) {
       return;
     }
     monitor.noteKey();

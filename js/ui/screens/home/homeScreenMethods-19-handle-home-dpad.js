@@ -53,8 +53,15 @@ export function createHomeScreenMethods19() {
       if (!current) {
         return false;
       }
-      if (this.isMainNode(current) && !this.shouldSuspendModernViewportFocusSync() && !this.isNodeWithinMainViewport(current)) {
+      const needsViewportCheck = current !== this.lastMainFocus || Boolean(this.hasExternalViewportScrollSinceFocus);
+      if (
+        needsViewportCheck &&
+        this.isMainNode(current) &&
+        !this.shouldSuspendModernViewportFocusSync() &&
+        !this.isNodeWithinMainViewport(current)
+      ) {
         current = this.syncMainFocusToViewport({ suppressFlows: true }) || current;
+        this.hasExternalViewportScrollSinceFocus = false;
       }
       const isSidebar = this.isSidebarNode(current);
 
@@ -301,6 +308,7 @@ export function createHomeScreenMethods19() {
             event.stopPropagation?.();
             return;
           }
+          this.hasExternalViewportScrollSinceFocus = true;
           this.cancelPendingHeroFocus();
           this.cancelFocusedPosterFlow();
           this.scheduleHomeViewportFocusSync();
@@ -368,11 +376,17 @@ export function createHomeScreenMethods19() {
             // prefetch follows the visible window, independently of focus.
             const track = event.target;
             if (track?.matches?.(".home-track, .home-grid-track") && this.shouldUseBoundedHomeImageHydration()) {
+              const deferTrackHydration = Boolean(
+                this.layoutMode === "modern" && (this.isScrollAnimationActive?.(track, "x") || this.isModernHydrationScrollActive?.())
+              );
+              // Short-circuit per-frame spring scroll events before querying
+              // inside the track or re-arming settle timers on every frame.
+              if (deferTrackHydration && this.homeLazyImageHydrationSettleTimer) {
+                this.pendingHomeLazyImageSettleViewportChanged = true;
+                return;
+              }
               const anchor = track.querySelector(".focusable.focused") || track.querySelector(".focusable");
               if (anchor) {
-                const deferTrackHydration = Boolean(
-                  this.layoutMode === "modern" && (this.isScrollAnimationActive?.(track, "x") || this.isModernHydrationScrollActive?.())
-                );
                 this.scheduleHomeLazyImageHydration(anchor, {
                   viewportChanged: true,
                   deferUntilVerticalSettle: deferTrackHydration,
@@ -391,12 +405,13 @@ export function createHomeScreenMethods19() {
           if (withinPaceWindow || Boolean(this.isModernHydrationScrollActive?.())) {
             // Skip per-frame rAF & timer resets mid-spring during active input;
             // schedule once per quiet cycle so post-settle rows still hydrate.
-            if (withinPaceWindow && this.homeViewportSettleHydrationTimer) {
+            if (this.homeViewportSettleHydrationTimer) {
               return;
             }
             this.scheduleHomeViewportSettleHydration();
             return;
           }
+          this.hasExternalViewportScrollSinceFocus = true;
           if (this.homeViewportScrollFrame) {
             return;
           }

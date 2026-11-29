@@ -15,6 +15,17 @@ export function createStreamScreenMethods11() {
       this.loadToken = (this.loadToken || 0) + 1;
       this.playResolveToken = Number(this.playResolveToken || 0) + 1;
       this.nativePlayerRequestToken = Number(this.nativePlayerRequestToken || 0) + 1;
+      if (this.deferredStreamLoadFrame) {
+        if (typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this.deferredStreamLoadFrame);
+        }
+        this.deferredStreamLoadFrame = null;
+      }
+      if (this.streamBackNavigationGuardTimer) {
+        clearTimeout(this.streamBackNavigationGuardTimer);
+        this.streamBackNavigationGuardTimer = null;
+      }
+      this.streamBackNavigationInProgress = false;
       this.cancelScheduledRender();
       this.stopStreamVirtualization();
       if (this.errorChipTimer) {

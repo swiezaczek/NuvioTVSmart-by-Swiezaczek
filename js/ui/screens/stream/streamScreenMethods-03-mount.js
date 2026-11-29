@@ -27,7 +27,17 @@ export function createStreamScreenMethods03() {
       this.params = params || {};
       this.bindStreamParty();
       this.streamLinkCacheProfileId = activeStreamLinkProfile();
+      if (this.streamBackNavigationGuardTimer) {
+        clearTimeout(this.streamBackNavigationGuardTimer);
+        this.streamBackNavigationGuardTimer = null;
+      }
       this.streamBackNavigationInProgress = false;
+      if (this.deferredStreamLoadFrame) {
+        if (typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this.deferredStreamLoadFrame);
+        }
+        this.deferredStreamLoadFrame = null;
+      }
       this.stopStreamVirtualization();
       this.streamVirtualHeights = new Map();
       this.streamVirtualFocusReset = false;
@@ -147,13 +157,36 @@ export function createStreamScreenMethods03() {
 
       this.render();
 
+      const scheduleLoadStreams = (loadOptions) => {
+        if (this.deferredStreamLoadFrame) {
+          if (typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.deferredStreamLoadFrame);
+          }
+          this.deferredStreamLoadFrame = null;
+        }
+        const run = () => {
+          this.deferredStreamLoadFrame = null;
+          if (!this.container || token !== this.loadToken || Router.getCurrent() !== "stream") {
+            return;
+          }
+          void this.loadStreams(loadOptions);
+        };
+        if (typeof requestAnimationFrame === "function") {
+          // Let the initial stream loading shell paint before starting addon
+          // fetches and parsing so the route transition does not block first paint.
+          this.deferredStreamLoadFrame = requestAnimationFrame(run);
+          return;
+        }
+        run();
+      };
+
       if (restoringFromBack) {
         // Android keeps the stream collector alive while the player is on top of
         // this screen. Reattach to the shared Web session when the restored
         // snapshot is only a partial result, instead of discarding late addon or
         // plugin groups after the player returns.
         if (!this.streamSearchCompleted) {
-          void this.loadStreams({ preserveResults: true, forceRefresh: false });
+          scheduleLoadStreams({ preserveResults: true, forceRefresh: false });
         }
         return;
       }
@@ -163,7 +196,7 @@ export function createStreamScreenMethods03() {
       // Match Android's initial stream load: reuse the repository-owned session
       // when its request key is still valid. Explicit refresh actions remain the
       // only path that force a new provider search.
-      void this.loadStreams({ forceRefresh: false });
+      scheduleLoadStreams({ forceRefresh: false });
     }
   };
 }

@@ -186,6 +186,7 @@ export function createMetaDetailsScreenMethods08() {
       this._detailInsightMarkup = insightMarkup;
       this._detailCommentsMarkup = commentsMarkup;
       this._detailCompanyMarkup = companyMarkup;
+      this._lastDetailSectionsRenderAt = Date.now();
       this.bindDetailChrome();
     },
     captureRenderedChromeState() {
@@ -227,7 +228,8 @@ export function createMetaDetailsScreenMethods08() {
       }
     },
     updateRenderedDetailSections(meta, focusRestoreOverride = null) {
-      if (!this.container || !meta || !this.container.querySelector(".series-detail-shell")) {
+      const shell = this.container?.querySelector(".series-detail-shell") || null;
+      if (!this.container || !meta || !shell) {
         this.render(meta, focusRestoreOverride || null);
         return;
       }
@@ -235,47 +237,114 @@ export function createMetaDetailsScreenMethods08() {
       if (focusRestoreOverride) {
         this._pendingSectionsFocusRestore = focusRestoreOverride;
       }
-      if (this._sectionsUpdateRaf) {
+      const scheduleRafFlush = () => {
+        if (this._sectionsUpdateRaf) {
+          return;
+        }
+        const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
+        this._sectionsUpdateRaf = raf(() => {
+          this._sectionsUpdateRaf = null;
+          const pendingMeta = this._pendingSectionsMeta;
+          const pendingFocus = this._pendingSectionsFocusRestore || null;
+          this._pendingSectionsMeta = null;
+          this._pendingSectionsFocusRestore = null;
+          if (pendingMeta) {
+            this._renderDetailSectionsNow(pendingMeta, pendingFocus);
+          }
+        });
+      };
+
+      const elapsedMs = Date.now() - Number(this._lastDetailSectionsRenderAt || 0);
+      const shouldFlushImmediately = Boolean(focusRestoreOverride) || elapsedMs >= 120;
+      if (shouldFlushImmediately) {
+        if (this._sectionsUpdateBatchTimer) {
+          clearTimeout(this._sectionsUpdateBatchTimer);
+          this._sectionsUpdateBatchTimer = null;
+          this._sectionsUpdateBatchToken = null;
+          this._sectionsUpdateBatchShell = null;
+        }
+        scheduleRafFlush();
         return;
       }
-      const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
-      this._sectionsUpdateRaf = raf(() => {
-        this._sectionsUpdateRaf = null;
-        const pendingMeta = this._pendingSectionsMeta;
-        const pendingFocus = this._pendingSectionsFocusRestore || null;
-        this._pendingSectionsMeta = null;
-        this._pendingSectionsFocusRestore = null;
-        if (pendingMeta) {
-          this._renderDetailSectionsNow(pendingMeta, pendingFocus);
+      if (
+        this._sectionsUpdateBatchTimer &&
+        (this._sectionsUpdateBatchToken !== this.detailLoadToken ||
+          this._sectionsUpdateBatchShell !== shell ||
+          this._sectionsUpdateBatchShell?.isConnected === false)
+      ) {
+        clearTimeout(this._sectionsUpdateBatchTimer);
+        this._sectionsUpdateBatchTimer = null;
+        this._sectionsUpdateBatchToken = null;
+        this._sectionsUpdateBatchShell = null;
+      }
+      if (this._sectionsUpdateRaf || this._sectionsUpdateBatchTimer) {
+        return;
+      }
+      const token = this.detailLoadToken;
+      this._sectionsUpdateBatchToken = token;
+      this._sectionsUpdateBatchShell = shell;
+      this._sectionsUpdateBatchTimer = setTimeout(() => {
+        this._sectionsUpdateBatchTimer = null;
+        this._sectionsUpdateBatchToken = null;
+        this._sectionsUpdateBatchShell = null;
+        if (token !== this.detailLoadToken || shell.isConnected === false || !this._pendingSectionsMeta) {
+          return;
         }
-      });
+        scheduleRafFlush();
+      }, 80);
     },
     _renderDetailSectionsNow(meta, focusRestoreOverride = null) {
       if (!this.container || !this.container.querySelector(".series-detail-shell")) {
         return;
       }
-      const focusRestore = focusRestoreOverride || this.captureDetailFocus();
-      this.captureRenderedChromeState();
       const isSeries = isSeriesDetailMeta(meta, this.episodes);
       this.applyDetailBackdrop(meta);
+
+      let captured = false;
+      let focusRestore = focusRestoreOverride;
+      const ensureCaptured = () => {
+        if (captured) {
+          return;
+        }
+        captured = true;
+        if (!focusRestore) {
+          focusRestore = this.captureDetailFocus();
+        }
+        this.captureRenderedChromeState();
+      };
+
+      let anySectionChanged = false;
+      let heroChanged = false;
+      let seasonsChanged = false;
+      let episodesChanged = false;
+      let insightChanged = false;
 
       const heroMount = this.container.querySelector("#detailHeroSection");
       if (heroMount) {
         const heroMarkup = isSeries ? this.renderSeriesHeroMarkup(meta) : this.renderMovieHeroMarkup(meta);
         if (heroMarkup !== this._detailHeroMarkup) {
+          ensureCaptured();
           heroMount.innerHTML = heroMarkup;
           this._detailHeroMarkup = heroMarkup;
+          heroChanged = true;
+          anySectionChanged = true;
         }
       }
 
       const seasonMount = this.container.querySelector("#detailSeasonRowMount");
       if (isSeries && seasonMount && !this.syncRenderedSeasonButtons()) {
+        ensureCaptured();
         seasonMount.innerHTML = `<div class="series-season-row" data-scroll-key="season-tabs">${this.renderSeasonButtons()}</div>`;
+        seasonsChanged = true;
+        anySectionChanged = true;
       }
 
       const episodeMount = this.container.querySelector("#detailEpisodeTrackMount");
       if (isSeries && episodeMount && !this.syncRenderedEpisodeTrack()) {
+        ensureCaptured();
         episodeMount.innerHTML = `<div class="series-episode-track${this.getSelectedSeasonEpisodes().length > EPISODE_VIRTUALIZATION_THRESHOLD ? " is-virtualized" : ""}" data-scroll-key="episodes:${this.selectedSeason ?? 1}">${this.renderEpisodeCards()}</div>`;
+        episodesChanged = true;
+        anySectionChanged = true;
       }
 
       const insightMount = this.container.querySelector("#detailInsightSectionMount");
@@ -284,8 +353,11 @@ export function createMetaDetailsScreenMethods08() {
         // force full layout per data arrival. Write only on change.
         const insightMarkup = isSeries ? this.renderSeriesInsightSection() : this.renderMovieInsightSection(meta);
         if (insightMarkup !== this._detailInsightMarkup) {
+          ensureCaptured();
           insightMount.innerHTML = insightMarkup;
           this._detailInsightMarkup = insightMarkup;
+          insightChanged = true;
+          anySectionChanged = true;
         }
       }
 
@@ -293,8 +365,10 @@ export function createMetaDetailsScreenMethods08() {
       if (commentsMount) {
         const commentsMarkup = this.renderStandaloneCommentsSection();
         if (commentsMarkup !== this._detailCommentsMarkup) {
+          ensureCaptured();
           commentsMount.innerHTML = commentsMarkup;
           this._detailCommentsMarkup = commentsMarkup;
+          anySectionChanged = true;
         }
       }
 
@@ -302,15 +376,34 @@ export function createMetaDetailsScreenMethods08() {
       if (companyMount) {
         const companyMarkup = this.renderCompanySections(meta);
         if (companyMarkup !== this._detailCompanyMarkup) {
+          ensureCaptured();
           companyMount.innerHTML = companyMarkup;
           this._detailCompanyMarkup = companyMarkup;
+          anySectionChanged = true;
         }
       }
 
+      this._lastDetailSectionsRenderAt = Date.now();
+      if (!anySectionChanged) {
+        if (focusRestoreOverride) {
+          this.pendingFocusRestore = focusRestoreOverride;
+          this.restorePendingFocus();
+        }
+        return;
+      }
+
       ScreenUtils.indexFocusables(this.container);
+      this._detailFocusListCache = null;
       this.pendingFocusRestore = focusRestore;
-      this.bindDetailChrome();
-      this.scheduleEpisodeVirtualizationSync(this.getRememberedEpisodeIndex());
+      this.bindDetailChrome({
+        heroChanged,
+        episodesChanged,
+        insightChanged,
+        rebindEvents: false
+      });
+      if (episodesChanged || seasonsChanged) {
+        this.scheduleEpisodeVirtualizationSync(this.getRememberedEpisodeIndex());
+      }
     },
     renderMovieInsightSection(meta) {
       const trailerItems = resolveTrailerItems(meta);

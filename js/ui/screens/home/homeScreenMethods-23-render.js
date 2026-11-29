@@ -308,8 +308,15 @@ export function createHomeScreenMethods23() {
         if (!canUpdateInPlace) {
           this.cancelModernCameraFollow({ stopAnimations: true });
           this.cancelFocusedPosterFlow();
+          this.cancelHomeLazyImageDirectCommits?.({ restorePending: false });
           this.clearHomeTrailerLayers();
           this.expandedPosterNode = null;
+          if (Object.prototype.hasOwnProperty.call(this, "activeExpandedPosterCards")) {
+            this.activeExpandedPosterCards?.clear?.();
+          }
+          this.hydratedHomeLazyRows = null;
+          this.homeLazyImageEntriesByRow = null;
+          this.homeLazyImageEntriesIndexRef = null;
         }
         // Rows whose markup is the one already mounted are not parsed again.
         const rowsPayload = modernLayoutPayload || legacyRowsPayload;

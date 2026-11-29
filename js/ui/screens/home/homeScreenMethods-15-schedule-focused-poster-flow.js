@@ -178,6 +178,7 @@ export function createHomeScreenMethods15() {
       }, MODERN_SIDEBAR_PILL_AUTO_COLLAPSE_MS);
     },
     openSidebar({ openedByBack = false } = {}) {
+      this.flushDeferredNativeFocus?.();
       this.sidebarOpenedByBack = Boolean(openedByBack);
       if (this.layoutPrefs?.modernSidebar) {
         this.cancelModernSidebarPillAutoCollapse();
@@ -317,7 +318,8 @@ export function createHomeScreenMethods15() {
       const maxScrollLeft = Math.max(0, Number(track.scrollWidth || 0) - Number(track.clientWidth || 0));
       return {
         container: track,
-        value: Math.max(0, Math.min(maxScrollLeft, targetLeft - leftPad - Number(layoutAdjustment || 0)))
+        value: Math.max(0, Math.min(maxScrollLeft, targetLeft - leftPad - Number(layoutAdjustment || 0))),
+        maxScroll: maxScrollLeft
       };
     }
   };

@@ -126,28 +126,37 @@ export function createMetaDetailsScreenMethods22() {
       }
       return viewLeft;
     },
-    syncDetailScrollBounds(target) {
-      const detailContent = this.getDetailContentScroller();
-      if (!detailContent || !(target instanceof HTMLElement) || !detailContent.contains(target)) {
-        return;
+    resolveDetailScrollBoundsTarget(target, detailContent = null, maxScrollTop = null) {
+      const scroller = detailContent || this.getDetailContentScroller();
+      if (!scroller || !(target instanceof HTMLElement) || !scroller.contains(target)) {
+        return null;
       }
       // Tizen fast path: reuse the cached DOM-order snapshot instead of a
       // full .focusable scan on every keypress.
       const focusables =
         this.getDetailFocusLists?.()?.all ||
-        Array.from(detailContent.querySelectorAll(".focusable")).filter((node) => node instanceof HTMLElement);
+        Array.from(scroller.querySelectorAll(".focusable")).filter((node) => node instanceof HTMLElement);
       if (!focusables.length) {
-        return;
+        return null;
       }
       const targetGroup = this.getDetailFocusGroup(target);
       const firstGroup = this.getDetailFocusGroup(focusables[0]);
       const lastGroup = this.getDetailFocusGroup(focusables[focusables.length - 1]);
       if (targetGroup && firstGroup && targetGroup === firstGroup) {
-        detailContent.scrollTop = 0;
-        return;
+        return 0;
       }
       if (targetGroup && lastGroup && targetGroup === lastGroup) {
-        detailContent.scrollTop = Math.max(0, detailContent.scrollHeight - detailContent.clientHeight);
+        const resolvedMax =
+          Number.isFinite(maxScrollTop) && maxScrollTop >= 0 ? maxScrollTop : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        return resolvedMax;
+      }
+      return null;
+    },
+    syncDetailScrollBounds(target) {
+      const detailContent = this.getDetailContentScroller();
+      const boundedScrollTop = this.resolveDetailScrollBoundsTarget(target, detailContent);
+      if (detailContent && boundedScrollTop !== null) {
+        detailContent.scrollTop = boundedScrollTop;
       }
     },
     getRememberedEpisodeIndex(episodes = []) {
@@ -284,59 +293,81 @@ export function createMetaDetailsScreenMethods22() {
       if (!target) {
         return false;
       }
+      // Phase 1: batch ALL layout/geometry reads BEFORE mutating .focused,
+      // scrollLeft/scrollTop, or calling focusWithoutScroll (prevents 3x
+      // interleaved forced style+layout flushes on every vertical keypress).
       const previous = this.container.querySelector(".focused");
-      this.container.querySelectorAll(".focused").forEach((node) => {
-        if (node !== target) node.classList.remove("focused");
-      });
-      target.classList.add("focused");
-      focusWithoutScroll(target);
-      this.rememberEpisodeFocus(target, list);
-      this.rememberRailFocus(target, list);
+      const previouslyFocused = Array.from(this.container.querySelectorAll(".focused"));
       const horizontalTrack = target.closest(
         ".series-episode-track, .series-cast-track, .movie-cast-track, .home-track, .series-episode-ratings-grid, .series-rating-seasons, .detail-morelike-track, .detail-company-track, .series-season-row, .series-insight-tabs, .detail-comments-modes, .detail-comments-track"
       );
-      if (horizontalTrack) {
-        if (previous && previous !== target && horizontalTrack.contains(previous)) {
-          preserveVerticalScroll = true;
+      if (horizontalTrack && previous && previous !== target && horizontalTrack.contains(previous)) {
+        preserveVerticalScroll = true;
+      }
+      const currentTrackScrollLeft = horizontalTrack ? Number(horizontalTrack.scrollLeft || 0) : 0;
+      const nextScrollLeft = horizontalTrack ? this.getHorizontalTrackScrollLeft(horizontalTrack, target) : null;
+      const detailContent = !preserveVerticalScroll ? this.getDetailContentScroller() : null;
+      let currentScrollTop = 0;
+      let nextVerticalScroll = null;
+      let shouldScrollIntoView = false;
+
+      if (!preserveVerticalScroll && detailContent) {
+        currentScrollTop = Number(detailContent.scrollTop || 0);
+        const contentClientHeight = Number(detailContent.clientHeight || 0);
+        const maxScrollTop = Math.max(0, Number(detailContent.scrollHeight || 0) - contentClientHeight);
+        const boundedScrollTop = !animated ? this.resolveDetailScrollBoundsTarget(target, detailContent, maxScrollTop) : null;
+
+        if (horizontalTrack && detailContent.contains(horizontalTrack)) {
+          if (boundedScrollTop !== null) {
+            nextVerticalScroll = boundedScrollTop;
+          } else {
+            const verticalTarget = horizontalTrack.matches(".detail-comments-modes, .detail-comments-track")
+              ? target.closest(".detail-comments-section") || horizontalTrack
+              : horizontalTrack;
+            const rect = verticalTarget.getBoundingClientRect();
+            const contentRect = detailContent.getBoundingClientRect();
+            const focusTarget = horizontalTrack.matches(".series-insight-tabs") ? DETAIL_TAB_FOCUS_TARGET : DETAIL_ROW_FOCUS_TARGET;
+            const targetTop = contentRect.top + contentClientHeight * focusTarget;
+            const rawScrollTop = currentScrollTop + rect.top - targetTop;
+            nextVerticalScroll = animated ? rawScrollTop : Math.max(0, Math.min(maxScrollTop, Math.round(rawScrollTop)));
+          }
+        } else if (target.closest?.(".series-detail-actions")) {
+          nextVerticalScroll = 0;
+        } else if (boundedScrollTop !== null) {
+          nextVerticalScroll = boundedScrollTop;
+        } else {
+          shouldScrollIntoView = true;
         }
-        const nextScrollLeft = this.getHorizontalTrackScrollLeft(horizontalTrack, target);
+      } else if (!horizontalTrack && !target.closest?.(".series-detail-actions")) {
+        shouldScrollIntoView = true;
+      }
+
+      // Phase 2: apply DOM class, scroll, and focus writes together.
+      previouslyFocused.forEach((node) => {
+        if (node !== target) {
+          node.classList.remove("focused");
+        }
+      });
+      target.classList.add("focused");
+      this.rememberEpisodeFocus(target, list);
+      this.rememberRailFocus(target, list);
+      if (horizontalTrack && nextScrollLeft !== null) {
         if (animated) {
           this.animateScroll(horizontalTrack, "x", nextScrollLeft, 260);
-        } else {
+        } else if (currentTrackScrollLeft !== nextScrollLeft) {
           horizontalTrack.scrollLeft = nextScrollLeft;
         }
-        const detailContent = this.getDetailContentScroller();
-        if (!preserveVerticalScroll && detailContent && detailContent.contains(horizontalTrack)) {
-          const verticalTarget = horizontalTrack.matches(".detail-comments-modes, .detail-comments-track")
-            ? target.closest(".detail-comments-section") || horizontalTrack
-            : horizontalTrack;
-          const rect = verticalTarget.getBoundingClientRect();
-          const contentRect = detailContent.getBoundingClientRect();
-          const focusTarget = horizontalTrack.matches(".series-insight-tabs") ? DETAIL_TAB_FOCUS_TARGET : DETAIL_ROW_FOCUS_TARGET;
-          const targetTop = contentRect.top + detailContent.clientHeight * focusTarget;
-          const nextScrollTop = detailContent.scrollTop + rect.top - targetTop;
-          if (animated) {
-            this.animateScroll(detailContent, "y", nextScrollTop, 280);
-          } else {
-            const maxScrollTop = Math.max(0, detailContent.scrollHeight - detailContent.clientHeight);
-            detailContent.scrollTop = Math.max(0, Math.min(maxScrollTop, Math.round(nextScrollTop)));
-          }
+      }
+      if (!preserveVerticalScroll && detailContent && nextVerticalScroll !== null) {
+        if (animated) {
+          this.animateScroll(detailContent, "y", nextVerticalScroll, 280);
+        } else if (currentScrollTop !== nextVerticalScroll) {
+          detailContent.scrollTop = nextVerticalScroll;
         }
-      } else if (target.closest?.(".series-detail-actions")) {
-        const detailContent = this.getDetailContentScroller();
-        if (!preserveVerticalScroll && detailContent) {
-          if (animated) {
-            this.animateScroll(detailContent, "y", 0, 280);
-          } else {
-            detailContent.scrollTop = 0;
-          }
-        }
-      } else if (typeof target.scrollIntoView === "function") {
+      } else if (shouldScrollIntoView && typeof target.scrollIntoView === "function") {
         target.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
-      if (!preserveVerticalScroll && !animated) {
-        this.syncDetailScrollBounds(target);
-      }
+      focusWithoutScroll(target);
       // Windowed rails (morelike/comments): append the next chunk as focus
       // nears the end so long rails never parse all at once.
       try {

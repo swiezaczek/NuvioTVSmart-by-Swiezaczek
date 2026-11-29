@@ -1,10 +1,12 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./folderDetailScreen.js";
+import { registerHomeDomNodes } from "../home/homeDomUpdate.js";
 
 export function createFolderDetailScreenMethods04() {
   const {
     Router,
     ScreenUtils,
+    LayoutPreferences,
     TmdbService,
     TmdbSettingsStore,
     TmdbMetadataService,
@@ -22,17 +24,78 @@ export function createFolderDetailScreenMethods04() {
       const rowData = rowIndex >= 0 ? this.rows[rowIndex] : null;
       const tabIndex = Number(rowData?.folderTabIndex ?? -1);
       const tab = this.tabs?.[tabIndex] || null;
-      if (
-        !rowData ||
-        !tab ||
-        tab.isAllTab ||
-        tab.loading ||
-        !tab.hasMore ||
-        tab.error ||
-        rowData?.result?.status === "error" ||
-        this._trackPaginationInFlight?.has(rowKey) ||
-        this._trackPaginationFailed?.has(rowKey)
-      ) {
+      if (!rowData || !tab || tab.isAllTab || this._trackPaginationInFlight?.has(rowKey) || this._trackPaginationFailed?.has(rowKey)) {
+        return;
+      }
+      const chunkSize = Math.max(1, Number(HomeScreen.getRowItemLimit?.call(this) || 15));
+      const appendItemsToTrack = (itemsToAppend = [], startIndex = 0) => {
+        if (!itemsToAppend.length || !track?.isConnected) {
+          return false;
+        }
+        const modernLandscapePostersEnabled = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
+        const posterSettings = LayoutPreferences?.get?.();
+        const newMarkup = itemsToAppend
+          .map((item, index) =>
+            createPosterCardMarkup(
+              item,
+              rowIndex,
+              startIndex + index,
+              rowData.type || "movie",
+              rowData,
+              false,
+              "modern",
+              false,
+              modernLandscapePostersEnabled,
+              true,
+              this.watchedTitleIds,
+              posterSettings
+            )
+          )
+          .join("");
+        if (!newMarkup) {
+          return false;
+        }
+        const fragment = document.createRange().createContextualFragment(newMarkup);
+        const appendedCards = Array.from(fragment.querySelectorAll(".home-content-card.focusable"));
+        if (typeof registerHomeDomNodes === "function") {
+          registerHomeDomNodes(appendedCards);
+        }
+        const navigationRowIndex = (this.navModel?.rows || []).findIndex((rowNodes) => rowNodes[0]?.closest?.(".home-track") === track);
+        appendedCards.forEach((card, index) => {
+          card.dataset.navZone = "main";
+          card.dataset.navRow = String(Math.max(0, navigationRowIndex));
+          card.dataset.navCol = String(startIndex + index);
+          card.dataset.navRowKey = String(rowKey || "");
+        });
+        track.appendChild(fragment);
+        if (navigationRowIndex >= 0 && this.navModel?.rows?.[navigationRowIndex]) {
+          this.navModel.rows[navigationRowIndex].push(...appendedCards);
+          this.navModel.rowNodesByRowKey?.set?.(rowKey, this.navModel.rows[navigationRowIndex]);
+        } else {
+          HomeScreen.invalidateNavigationModel?.call(this);
+          HomeScreen.buildNavigationModel.call(this);
+        }
+        HomeScreen.scheduleHomeLazyImageHydration?.call(this, null, { refreshIndex: true });
+        return true;
+      };
+
+      const existing = Array.isArray(rowData?.result?.data?.items) ? rowData.result.data.items : Array.isArray(tab.items) ? tab.items : [];
+      const totalVisible =
+        typeof track?.querySelectorAll === "function"
+          ? track.querySelectorAll(".home-content-card:not(.home-poster-card-loading)").length
+          : existing.length;
+      if (totalVisible < existing.length) {
+        this._trackPaginationInFlight = this._trackPaginationInFlight || new Set();
+        this._trackPaginationInFlight.add(rowKey);
+        try {
+          appendItemsToTrack(existing.slice(totalVisible, totalVisible + chunkSize), totalVisible);
+        } finally {
+          this._trackPaginationInFlight.delete(rowKey);
+        }
+        return;
+      }
+
+      if (tab.loading || !tab.hasMore || tab.error || rowData?.result?.status === "error") {
         return;
       }
       this._trackPaginationInFlight = this._trackPaginationInFlight || new Set();
@@ -45,7 +108,6 @@ export function createFolderDetailScreenMethods04() {
         if (token !== this.folderLoadToken || Router.getCurrent() !== "folderDetail") {
           return;
         }
-        const existing = Array.isArray(tab.items) ? tab.items : [];
         const seen = new Set(existing.map((item) => `${item.type}:${item.id}`));
         const incoming = (result.items || []).filter((item) => {
           const key = `${item.type}:${item.id}`;
@@ -69,7 +131,9 @@ export function createFolderDetailScreenMethods04() {
           error: ""
         };
         this._trackPaginationFailed?.delete?.(rowKey);
-        this.rebuildAllTab();
+        if (!this.useHomeFollowLayout) {
+          this.rebuildAllTab();
+        }
         if (rowData?.result?.data) {
           rowData.result.data.items = merged;
           rowData.result.data.hasMore = hasMore;
@@ -81,29 +145,7 @@ export function createFolderDetailScreenMethods04() {
             : Number(tab.nextSkip || 0);
         }
         if (incoming.length && track?.isConnected) {
-          const modernLandscapePostersEnabled = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
-          const startIndex = existing.length;
-          const newMarkup = incoming
-            .map((item, index) =>
-              createPosterCardMarkup(
-                item,
-                rowIndex,
-                startIndex + index,
-                rowData.type || "movie",
-                rowData,
-                false,
-                "modern",
-                false,
-                modernLandscapePostersEnabled,
-                false,
-                this.watchedTitleIds
-              )
-            )
-            .join("");
-          const fragment = document.createRange().createContextualFragment(newMarkup);
-          track.appendChild(fragment);
-          ScreenUtils.indexFocusables(track);
-          HomeScreen.buildNavigationModel.call(this);
+          appendItemsToTrack(incoming.slice(0, chunkSize), existing.length);
           this.heroCandidates = [this.heroItem, ...(this.rows || []).flatMap((row) => row?.result?.data?.items || [])].filter(
             (item) => item?.id
           );
@@ -197,7 +239,8 @@ export function createFolderDetailScreenMethods04() {
         const enriched = await TmdbMetadataService.fetchEnrichment({
           tmdbId,
           contentType: itemType,
-          language: settings.language
+          language: settings.language,
+          includeCredits: false
         });
         if (!canCommitHero()) {
           return;

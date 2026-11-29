@@ -11,8 +11,182 @@ import { getArtworkEvictIdleMs, getArtworkEvictMarginPx, getDeviceMemoryGb } fro
 
 export function createHomeScreenMethods24() {
   const HOME_BOUNDED_HYDRATION_PACE_QUIET_MS = 230;
+  const HOME_OFFSCREEN_LOOKAHEAD_QUIET_MS = 850;
   const HOME_ACTIVE_STEPPING_QUIET_MS = 1450;
+  const DIRECT_COMMIT_MAX_VISIBLE_PER_FRAME = 1;
+  const DIRECT_COMMIT_OFFSCREEN_IDLE_TIMEOUT_MS = 250;
+  const DIRECT_COMMIT_OFFSCREEN_FALLBACK_DELAY_MS = 32;
   const PENDING_ARTWORK_SELECTOR = ".content-poster[data-src], .home-poster-landscape-logo[data-src], .home-continue-bg[data-src]";
+  const isDirectCommitCameraScrolling = () => {
+    const count = globalThis.__nuvioActiveCameraScrollCount;
+    if (typeof count === "number") {
+      return count > 0;
+    }
+    try {
+      return Boolean(globalThis.document?.querySelector?.(".is-camera-scrolling"));
+    } catch (_) {
+      return false;
+    }
+  };
+  const getDirectCommitState = (screen, create = false) => {
+    if (!screen) {
+      return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(screen, "homeLazyImageDirectCommitState") && screen.homeLazyImageDirectCommitState) {
+      return screen.homeLazyImageDirectCommitState;
+    }
+    if (!create) {
+      return null;
+    }
+    const state = {
+      pendingVisible: [],
+      pendingOffscreen: [],
+      rafId: 0,
+      idleId: 0,
+      offscreenTimer: null,
+      inSyncRaf: false
+    };
+    screen.homeLazyImageDirectCommitState = state;
+    return state;
+  };
+  const cancelDirectOffscreenDrain = (state) => {
+    if (!state) {
+      return;
+    }
+    if (state.idleId && typeof globalThis.cancelIdleCallback === "function") {
+      globalThis.cancelIdleCallback(state.idleId);
+      state.idleId = 0;
+    }
+    if (state.offscreenTimer) {
+      clearTimeout(state.offscreenTimer);
+      state.offscreenTimer = null;
+    }
+  };
+  const cancelDirectAllHandles = (state) => {
+    if (!state) {
+      return;
+    }
+    if (state.rafId && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+    cancelDirectOffscreenDrain(state);
+  };
+  const removeQueuedDirectImage = (state, image) => {
+    if (!state) {
+      return;
+    }
+    for (let i = state.pendingVisible.length - 1; i >= 0; i -= 1) {
+      if (state.pendingVisible[i].image === image) {
+        state.pendingVisible.splice(i, 1);
+      }
+    }
+    for (let i = state.pendingOffscreen.length - 1; i >= 0; i -= 1) {
+      if (state.pendingOffscreen[i].image === image) {
+        state.pendingOffscreen.splice(i, 1);
+      }
+    }
+    if (!state.pendingVisible.length && !state.pendingOffscreen.length) {
+      cancelDirectAllHandles(state);
+    }
+  };
+  const flushDirectVisibleCommits = (state) => {
+    if (!state) {
+      return;
+    }
+    if (isDirectCommitCameraScrolling()) {
+      if (state.pendingVisible.length || state.pendingOffscreen.length) {
+        if (state.inSyncRaf) {
+          if (!state.offscreenTimer) {
+            state.offscreenTimer = setTimeout(() => {
+              state.offscreenTimer = null;
+              scheduleDirectCommitDrain(state);
+            }, DIRECT_COMMIT_OFFSCREEN_FALLBACK_DELAY_MS);
+          }
+        } else {
+          scheduleDirectCommitDrain(state);
+        }
+      }
+      return;
+    }
+    let committed = 0;
+    while (state.pendingVisible.length && committed < DIRECT_COMMIT_MAX_VISIBLE_PER_FRAME) {
+      const entry = state.pendingVisible.shift();
+      if (!entry || entry.isStale()) {
+        continue;
+      }
+      delete entry.image.dataset.originalSrc;
+      entry.image.decoding = "async";
+      entry.image.src = entry.src;
+      committed += 1;
+    }
+    if (state.pendingVisible.length || state.pendingOffscreen.length) {
+      scheduleDirectCommitDrain(state);
+    }
+  };
+  const flushDirectOffscreenCommit = (state) => {
+    if (!state) {
+      return;
+    }
+    if (state.pendingVisible.length || isDirectCommitCameraScrolling()) {
+      scheduleDirectCommitDrain(state);
+      return;
+    }
+    while (state.pendingOffscreen.length) {
+      const entry = state.pendingOffscreen.shift();
+      if (!entry || entry.isStale()) {
+        continue;
+      }
+      delete entry.image.dataset.originalSrc;
+      entry.image.decoding = "async";
+      entry.image.src = entry.src;
+      break;
+    }
+    if (state.pendingVisible.length || state.pendingOffscreen.length) {
+      scheduleDirectCommitDrain(state);
+    }
+  };
+  const scheduleDirectCommitDrain = (state) => {
+    if (!state) {
+      return;
+    }
+    if (state.pendingVisible.length) {
+      cancelDirectOffscreenDrain(state);
+      if (!state.rafId && typeof requestAnimationFrame === "function") {
+        let ranSynchronously = false;
+        state.inSyncRaf = true;
+        const id = requestAnimationFrame(() => {
+          ranSynchronously = true;
+          state.rafId = 0;
+          flushDirectVisibleCommits(state);
+        });
+        state.inSyncRaf = false;
+        if (!ranSynchronously) {
+          state.rafId = id;
+        }
+      }
+      return;
+    }
+    if (!state.pendingOffscreen.length || state.idleId || state.offscreenTimer) {
+      return;
+    }
+    const runOffscreen = () => {
+      state.idleId = 0;
+      state.offscreenTimer = null;
+      flushDirectOffscreenCommit(state);
+    };
+    if (isDirectCommitCameraScrolling()) {
+      state.offscreenTimer = setTimeout(runOffscreen, DIRECT_COMMIT_OFFSCREEN_FALLBACK_DELAY_MS);
+      return;
+    }
+    if (typeof globalThis.requestIdleCallback === "function") {
+      state.idleId = globalThis.requestIdleCallback(runOffscreen, {
+        timeout: DIRECT_COMMIT_OFFSCREEN_IDLE_TIMEOUT_MS
+      });
+    } else {
+      state.offscreenTimer = setTimeout(runOffscreen, DIRECT_COMMIT_OFFSCREEN_FALLBACK_DELAY_MS);
+    }
+  };
   const hasNearbyPendingArtwork = (anchorNode) => {
     if (!anchorNode) {
       return false;
@@ -62,6 +236,7 @@ export function createHomeScreenMethods24() {
         refreshIndex = false,
         deferUntilVerticalSettle = false,
         focusedRowOnly = false,
+        includeLookaheadRows = false,
         includeNeighborRows = false,
         viewportChanged = false
       } = {}
@@ -93,6 +268,7 @@ export function createHomeScreenMethods24() {
         !this.homeLazyImageHydrationNeedsFullScan &&
         !this.homeLazyImageHydrationNeedsIndexRefresh &&
         !this.homeLazyImageHydrationRaf &&
+        !includeLookaheadRows &&
         !includeNeighborRows &&
         !viewportChanged &&
         !(this.shouldUseBoundedHomeImageHydration() && hasNearbyPendingArtwork(anchorNode))
@@ -109,7 +285,10 @@ export function createHomeScreenMethods24() {
         this.homeLazyImageHydrationNeedsFullScan = true;
       }
       this.pendingHomeLazyImageFocusedRowOnly = legacyFocusedRowPass;
-      this.pendingHomeLazyImageIncludeNeighborRows = Boolean(includeNeighborRows || (this.isLegacyTvRuntime() && !legacyFocusedRowPass));
+      this.pendingHomeLazyImageIncludeLookaheadRows = Boolean(this.pendingHomeLazyImageIncludeLookaheadRows || includeLookaheadRows);
+      this.pendingHomeLazyImageIncludeNeighborRows = Boolean(
+        this.pendingHomeLazyImageIncludeNeighborRows || includeNeighborRows || (this.isLegacyTvRuntime() && !legacyFocusedRowPass)
+      );
       if (refreshIndex) {
         this.homeLazyImageHydrationNeedsIndexRefresh = true;
       }
@@ -149,10 +328,14 @@ export function createHomeScreenMethods24() {
             this.shouldUseBoundedHomeImageHydration() && retryLastInputAt > 0
               ? HOME_BOUNDED_HYDRATION_PACE_QUIET_MS - (Date.now() - retryLastInputAt)
               : 0;
-          const hasCameraScrollingClass = Boolean(this.container?.querySelector?.(".is-camera-scrolling"));
+          const globalCameraScrollCount = globalThis.__nuvioActiveCameraScrollCount;
+          const hasCameraScrolling =
+            typeof globalCameraScrollCount === "number"
+              ? globalCameraScrollCount > 0 || Boolean(this.modernVerticalFastScrollState)
+              : Boolean(this.modernVerticalFastScrollState || this.container?.querySelector?.(".is-camera-scrolling"));
           if (
             this.isModernHydrationScrollActive() ||
-            hasCameraScrollingClass ||
+            hasCameraScrolling ||
             (targetTrack && this.isScrollAnimationActive?.(targetTrack, "x")) ||
             retryPaceRemainingMs > 0
           ) {
@@ -199,12 +382,15 @@ export function createHomeScreenMethods24() {
         this.homeLazyImageHydrationNeedsIndexRefresh = false;
         const onlyFocusedRow = Boolean(this.pendingHomeLazyImageFocusedRowOnly);
         this.pendingHomeLazyImageFocusedRowOnly = false;
+        const includeLookahead = Boolean(this.pendingHomeLazyImageIncludeLookaheadRows);
+        this.pendingHomeLazyImageIncludeLookaheadRows = false;
         const includeNeighbors = Boolean(this.pendingHomeLazyImageIncludeNeighborRows);
         this.pendingHomeLazyImageIncludeNeighborRows = false;
         this.hydrateHomeLazyImages(anchor, {
           forceFullScan,
           refreshIndex: shouldRefreshIndex,
           focusedRowOnly: onlyFocusedRow,
+          includeLookaheadRows: includeLookahead,
           includeNeighborRows: includeNeighbors
         });
       });
@@ -212,25 +398,56 @@ export function createHomeScreenMethods24() {
     buildHomeLazyImageHydrationIndex() {
       if (!this.container) {
         this.homeLazyImageHydrationIndex = null;
+        this.homeLazyImageEntriesByRow = null;
+        this.homeLazyImageEntriesIndexRef = null;
+        this.hydratedHomeLazyRows = null;
         return [];
       }
       const imagesByRow = new Map();
+      const hydratedRows = new Set();
       // Index by lifecycle, not by pending state. An image that has already
       // loaded is exactly the one eviction needs to find, so selecting only
       // [data-src] here would drop every poster the moment it painted.
       Array.from(this.container.querySelectorAll(HOME_LAZY_IMAGE_LIFECYCLE_SELECTOR)).forEach((image) => {
         const row = image.closest(HOME_LAZY_IMAGE_ROW_SELECTOR);
-        const rowImages = imagesByRow.get(row) || [];
+        let rowImages = imagesByRow.get(row);
+        if (!rowImages) {
+          rowImages = [];
+          imagesByRow.set(row, rowImages);
+        }
         rowImages.push(image);
-        imagesByRow.set(row, rowImages);
+        if (
+          row instanceof HTMLElement &&
+          !image.dataset?.src &&
+          Boolean(String(image.getAttribute?.("src") || "").trim() || String(image.dataset?.originalSrc || "").trim())
+        ) {
+          hydratedRows.add(row);
+        }
       });
-      const index = Array.from(imagesByRow, ([row, images]) => ({ row, images }));
+      const index = [];
+      const entriesByRow = new Map();
+      imagesByRow.forEach((images, row) => {
+        const entry = { row, images };
+        index.push(entry);
+        if (row instanceof HTMLElement) {
+          entriesByRow.set(row, entry);
+        }
+      });
       this.homeLazyImageHydrationIndex = index;
+      this.homeLazyImageEntriesByRow = entriesByRow;
+      this.homeLazyImageEntriesIndexRef = index;
+      this.hydratedHomeLazyRows = hydratedRows;
       return index;
     },
     hydrateHomeLazyImages(
       anchorNode = null,
-      { forceFullScan = false, refreshIndex = false, focusedRowOnly = false, includeNeighborRows = false } = {}
+      {
+        forceFullScan = false,
+        refreshIndex = false,
+        focusedRowOnly = false,
+        includeLookaheadRows = false,
+        includeNeighborRows = false
+      } = {}
     ) {
       if (!this.container) {
         return;
@@ -263,7 +480,7 @@ export function createHomeScreenMethods24() {
         return;
       }
       const isHorizontalOnlyPass = Boolean(
-        sameAnchorRow && useBoundedTvHydration && !forceFullScan && !refreshIndex && !includeNeighborRows
+        sameAnchorRow && useBoundedTvHydration && !forceFullScan && !refreshIndex && !includeNeighborRows && !includeLookaheadRows
       );
       const candidateRows = [];
       imageRows.forEach((entry) => {
@@ -278,15 +495,37 @@ export function createHomeScreenMethods24() {
         if (isHorizontalOnlyPass && !isFocusedRow) {
           return;
         }
-        // Keep every image the row still owns so eviction can hand its artwork
-        // back later. Only detached nodes leave the index; a loaded poster is
-        // the whole point of the sweep.
-        entry.images = entry.images.filter((image) => image.isConnected);
-        const images = entry.images.filter((image) => image.dataset.src);
-        if (!images.length) {
+        // Parked rows are offscreen and hidden by homeRowWindow; skip them
+        // before scanning their images or measuring bounding rects.
+        if (!isFocusedRow && row?.classList?.contains?.("home-row-parked")) {
           return;
         }
-        candidateRows.push({ row, isFocusedRow, images });
+        // Keep every image the row still owns so eviction can hand its artwork
+        // back later. Only detached nodes leave the index; avoid allocating
+        // intermediate arrays when nothing is disconnected or pending.
+        const rawImages = entry.images;
+        let hasDisconnected = false;
+        let pendingImages = null;
+        for (let i = 0; i < rawImages.length; i += 1) {
+          const image = rawImages[i];
+          if (!image.isConnected) {
+            hasDisconnected = true;
+            continue;
+          }
+          if (image.dataset.src) {
+            if (!pendingImages) {
+              pendingImages = [];
+            }
+            pendingImages.push(image);
+          }
+        }
+        if (hasDisconnected) {
+          entry.images = rawImages.filter((image) => image.isConnected);
+        }
+        if (!pendingImages) {
+          return;
+        }
+        candidateRows.push({ row, isFocusedRow, images: pendingImages });
       });
       if (!candidateRows.length) {
         if (!isHorizontalOnlyPass && getTvRuntimePerformanceProfile().isTvRuntime && Router.getCurrent() === "home") {
@@ -310,8 +549,19 @@ export function createHomeScreenMethods24() {
           : viewportRect;
       const constrained = this.isPerformanceConstrained();
       const lastInputAt = Number(this.lastHomeInputAt || 0);
+      const elapsedSinceInputMs = lastInputAt > 0 ? Date.now() - lastInputAt : Infinity;
       const isActiveDpadStepping = Boolean(
-        useBoundedTvHydration && !includeNeighborRows && lastInputAt > 0 && Date.now() - lastInputAt < HOME_ACTIVE_STEPPING_QUIET_MS
+        useBoundedTvHydration && !includeNeighborRows && lastInputAt > 0 && elapsedSinceInputMs < HOME_ACTIVE_STEPPING_QUIET_MS
+      );
+      // On modern TVs, hydrate in-viewport rows first on the quick pass (230ms)
+      // and defer strictly offscreen lookahead rows (above/below viewport) until
+      // input has been quiet for >= 850ms so 750ms stepping does not fire
+      // simultaneous offscreen WebP decodes while the user is still moving.
+      const deferOffscreenLookaheadRows = Boolean(
+        isActiveDpadStepping &&
+        this.layoutMode === "modern" &&
+        !this.isLegacyTvRuntime() &&
+        elapsedSinceInputMs < HOME_OFFSCREEN_LOOKAHEAD_QUIET_MS
       );
       if (includeNeighborRows && this.homeLazyImageQuietPrefetchTimer) {
         clearTimeout(this.homeLazyImageQuietPrefetchTimer);
@@ -320,11 +570,27 @@ export function createHomeScreenMethods24() {
       // Android prefetches the visible window plus a small row/card neighborhood.
       // Keep the browser's DOM-mounted rows from turning every vertical focus
       // move into a burst of eager image requests. During active D-pad stepping
-      // on TV, prefetch 2+ horizontal focused-row cards and next-row edges into
-      // workers (offscreen completions wait in RAM until rest) and defer full
-      // neighbor rows until input rests for 1450ms.
-      const verticalMargin = isActiveDpadStepping ? 180 : useBoundedTvHydration ? 540 : constrained ? 720 : 1200;
-      const horizontalMargin = isActiveDpadStepping ? 260 : useBoundedTvHydration ? 480 : constrained ? 640 : 1000;
+      // on TV, hydrate in-viewport rows first, defer strictly offscreen lookahead
+      // rows until 850ms quiet on modern TVs, and defer wider neighbor rows until
+      // input rests for 1450ms.
+      const verticalMargin = deferOffscreenLookaheadRows
+        ? 0
+        : isActiveDpadStepping
+          ? 180
+          : useBoundedTvHydration
+            ? 540
+            : constrained
+              ? 720
+              : 1200;
+      const horizontalMargin = deferOffscreenLookaheadRows
+        ? 0
+        : isActiveDpadStepping
+          ? 260
+          : useBoundedTvHydration
+            ? 480
+            : constrained
+              ? 640
+              : 1000;
       const focusedRow = Boolean(anchorRow && anchorRow === anchorNode?.closest?.(HOME_LAZY_IMAGE_ROW_SELECTOR));
       const focusedRowMargin = focusedRow ? Math.max(540, Math.round(Number(anchorNode?.offsetWidth || 248) * 2.2)) : horizontalMargin;
       const pendingLoads = [];
@@ -405,8 +671,8 @@ export function createHomeScreenMethods24() {
       if (this.isLegacyTvRuntime()) {
         this.commitHomeLazyImageSources(pendingLoads, anchorNode, anchorRow);
       } else {
-        pendingLoads.forEach(({ image, src, priority, rect, fit }) => {
-          this.assignHomeLazyImageSource(image, src, priority, { rect, fit });
+        pendingLoads.forEach(({ image, src, row, priority, rect, fit }) => {
+          this.assignHomeLazyImageSource(image, src, priority, { rect, fit, row });
         });
       }
       // Sweep on every pass. Rows drift out of reach as later catalogs mount,
@@ -420,43 +686,93 @@ export function createHomeScreenMethods24() {
         if (this.homeLazyImageQuietPrefetchTimer) {
           clearTimeout(this.homeLazyImageQuietPrefetchTimer);
         }
+        const quietThresholdMs = deferOffscreenLookaheadRows ? HOME_OFFSCREEN_LOOKAHEAD_QUIET_MS : HOME_ACTIVE_STEPPING_QUIET_MS;
         const scheduleQuietPrefetch = () => {
           const latestInputAt = Number(this.lastHomeInputAt || 0);
-          const remainingQuietMs = latestInputAt > 0 ? Math.max(0, HOME_ACTIVE_STEPPING_QUIET_MS - (Date.now() - latestInputAt)) : 0;
+          const remainingQuietMs = latestInputAt > 0 ? Math.max(0, quietThresholdMs - (Date.now() - latestInputAt)) : 0;
           if (remainingQuietMs > 0) {
             this.homeLazyImageQuietPrefetchTimer = setTimeout(onQuietPrefetch, remainingQuietMs);
             return;
           }
           this.homeLazyImageQuietPrefetchTimer = null;
-          if (!this.container || Router.getCurrent() !== "home") {
+          const currentRoute = Router.getCurrent();
+          if (!this.container || (currentRoute !== "home" && currentRoute !== "folderDetail")) {
             return;
           }
-          this.scheduleHomeLazyImageHydration(this.getCurrentFocusedNode?.() || anchorNode, {
-            includeNeighborRows: true,
-            viewportChanged: true
-          });
+          this.scheduleHomeLazyImageHydration(
+            this.getCurrentFocusedNode?.() || anchorNode,
+            deferOffscreenLookaheadRows
+              ? { includeLookaheadRows: true, viewportChanged: true }
+              : { includeNeighborRows: true, viewportChanged: true }
+          );
         };
         const onQuietPrefetch = () => {
           this.homeLazyImageQuietPrefetchTimer = null;
-          if (!this.container || Router.getCurrent() !== "home") {
+          const currentRoute = Router.getCurrent();
+          if (!this.container || (currentRoute !== "home" && currentRoute !== "folderDetail")) {
             return;
           }
           scheduleQuietPrefetch();
         };
-        const initialWaitMs = Math.max(50, HOME_ACTIVE_STEPPING_QUIET_MS - (Date.now() - lastInputAt));
+        const initialWaitMs = Math.max(50, quietThresholdMs - (Date.now() - lastInputAt));
         this.homeLazyImageQuietPrefetchTimer = setTimeout(onQuietPrefetch, initialWaitMs);
       }
     },
     assignHomeLazyImageSource(image, src, priority = 2, premeasured = null) {
       // The app already decided this image is close enough to load, so stop
-      // deferring to the browser's own lazy heuristic.
+      // deferring to the browser's own lazy heuristic, and keep decoding async.
       image.loading = "eager";
+      image.decoding = "async";
       image.removeAttribute("data-src");
+      const hydratedRow = premeasured?.row || image.closest?.(HOME_LAZY_IMAGE_ROW_SELECTOR) || null;
+      if (hydratedRow instanceof HTMLElement) {
+        const hasOwnHydrated = Object.prototype.hasOwnProperty.call(this, "hydratedHomeLazyRows");
+        if (!hasOwnHydrated || !(this.hydratedHomeLazyRows instanceof Set)) {
+          this.hydratedHomeLazyRows = new Set();
+        }
+        this.hydratedHomeLazyRows.add(hydratedRow);
+      }
+      if (image.getAttribute?.("src") === src && image.complete && Number(image.naturalWidth || 0) > 0) {
+        delete image.dataset.originalSrc;
+        return;
+      }
+      const computeOnScreen = (targetRect) => {
+        if (!targetRect) {
+          return priority === 0;
+        }
+        return (
+          targetRect.bottom > 0 &&
+          targetRect.top < (Number(globalThis.innerHeight) || 0) &&
+          targetRect.right > 0 &&
+          targetRect.left < (Number(globalThis.innerWidth) || 0)
+        );
+      };
+      const commitDirectSource = (targetRect, existingRequest = null) => {
+        const shouldPaceDirectCommit =
+          typeof requestAnimationFrame === "function" &&
+          (shouldRescaleHomeArtwork() || this.isPerformanceConstrained?.() || isDirectCommitCameraScrolling());
+        if (!shouldPaceDirectCommit) {
+          delete image.dataset.originalSrc;
+          image.src = src;
+          return;
+        }
+        const request = existingRequest || {};
+        image.dataset.originalSrc = src;
+        imageRequests.set(image, request);
+        const isStale = () =>
+          !image.isConnected || imageRequests.get(image) !== request || image.dataset.originalSrc !== src || Boolean(image.dataset.src);
+        const visible = computeOnScreen(targetRect);
+        const state = getDirectCommitState(this, true);
+        removeQueuedDirectImage(state, image);
+        const bucket = visible || priority === 0 ? state.pendingVisible : state.pendingOffscreen;
+        bucket.push({ image, src, isStale });
+        scheduleDirectCommitDrain(state);
+      };
       // Only posters and Continue Watching card backdrops are worth rescaling.
       // Logos carry transparency a JPEG would flatten, and they are small
       // enough not to matter.
       if (!shouldRescaleHomeArtwork() || (!image.classList.contains("content-poster") && !image.classList.contains("home-continue-bg"))) {
-        image.src = src;
+        commitDirectSource(premeasured?.rect || null);
         return;
       }
       const rect = premeasured?.rect || image.getBoundingClientRect();
@@ -466,7 +782,7 @@ export function createHomeScreenMethods24() {
       // this element actually resolved to and skip anything else.
       const fit = premeasured && typeof premeasured.fit === "string" ? premeasured.fit : getHomeArtworkObjectFit(image);
       if (!isRescalableArtworkFit(fit)) {
-        image.src = src;
+        commitDirectSource(rect);
         return;
       }
       // webOS reports devicePixelRatio 2 on a 1080p panel whose CSS viewport is
@@ -477,7 +793,7 @@ export function createHomeScreenMethods24() {
       const width = Math.round(rect.width * ratio);
       const height = Math.round(rect.height * ratio);
       if (!(width > 0) || !(height > 0)) {
-        image.src = src;
+        commitDirectSource(rect);
         return;
       }
       image.dataset.originalSrc = src;
@@ -486,11 +802,7 @@ export function createHomeScreenMethods24() {
       // Anything already on screen goes to the front of the queue. Hydration
       // ranks by focused row, which leaves a visible but unfocused row queued
       // behind rows the viewer has not reached, and those cards stay empty.
-      const onScreen =
-        rect.bottom > 0 &&
-        rect.top < (Number(globalThis.innerHeight) || 0) &&
-        rect.right > 0 &&
-        rect.left < (Number(globalThis.innerWidth) || 0);
+      const onScreen = computeOnScreen(rect);
       const isStale = () =>
         !image.isConnected || imageRequests.get(image) !== request || image.dataset.originalSrc !== src || Boolean(image.dataset.src);
       rescaleHomeArtwork(src, { width, height, fit, priority: onScreen ? 0 : priority, isStale }).then((objectUrl) => {
@@ -501,7 +813,11 @@ export function createHomeScreenMethods24() {
           releaseHomeArtwork(objectUrl);
           return;
         }
-        image.src = objectUrl || src;
+        if (objectUrl) {
+          image.src = objectUrl;
+          return;
+        }
+        commitDirectSource(rect, request);
       });
     },
     scheduleHomeLazyImageEviction(anchorNode = null) {
@@ -556,10 +872,54 @@ export function createHomeScreenMethods24() {
       const margin = getArtworkEvictMarginPx(getTvRuntimePerformanceProfile(), getDeviceMemoryGb());
       const anchorRow = anchorNode?.closest?.(HOME_LAZY_IMAGE_ROW_SELECTOR) || null;
       let released = 0;
-      // Measure rows, never individual images. A full per-image sweep measured
-      // 67ms for 1009 images on an LG k8lp, which would land on every vertical
-      // move; the row count stays small and a row's images share its band.
-      this.homeLazyImageHydrationIndex.forEach((entry) => {
+      // Measure only rows known to hold >= 1 hydrated image (falling back to a
+      // full scan only when hydratedHomeLazyRows is uninitialized), cutting 191
+      // getBoundingClientRect() calls down to the small hydrated neighborhood.
+      const hasOwnHydratedSet = Object.prototype.hasOwnProperty.call(this, "hydratedHomeLazyRows");
+      const ownHydratedRows = hasOwnHydratedSet && this.hydratedHomeLazyRows instanceof Set ? this.hydratedHomeLazyRows : null;
+      const useHydratedRowSet = Boolean(ownHydratedRows);
+      let entriesToCheck = null;
+      if (useHydratedRowSet) {
+        if (!ownHydratedRows.size) {
+          return 0;
+        }
+        const hasOwnEntriesByRow = Object.prototype.hasOwnProperty.call(this, "homeLazyImageEntriesByRow");
+        const hasOwnEntriesRef = Object.prototype.hasOwnProperty.call(this, "homeLazyImageEntriesIndexRef");
+        if (
+          !hasOwnEntriesByRow ||
+          !(this.homeLazyImageEntriesByRow instanceof Map) ||
+          !hasOwnEntriesRef ||
+          this.homeLazyImageEntriesIndexRef !== this.homeLazyImageHydrationIndex
+        ) {
+          const entriesByRow = new Map();
+          this.homeLazyImageHydrationIndex.forEach((entry) => {
+            if (entry?.row instanceof HTMLElement) {
+              entriesByRow.set(entry.row, entry);
+            }
+          });
+          this.homeLazyImageEntriesByRow = entriesByRow;
+          this.homeLazyImageEntriesIndexRef = this.homeLazyImageHydrationIndex;
+        }
+        entriesToCheck = [];
+        ownHydratedRows.forEach((row) => {
+          if (!(row instanceof HTMLElement) || !row.isConnected) {
+            ownHydratedRows.delete(row);
+            return;
+          }
+          if (row === anchorRow) {
+            return;
+          }
+          const entry = this.homeLazyImageEntriesByRow.get(row);
+          if (entry) {
+            entriesToCheck.push(entry);
+          } else {
+            ownHydratedRows.delete(row);
+          }
+        });
+      } else {
+        entriesToCheck = this.homeLazyImageHydrationIndex;
+      }
+      entriesToCheck.forEach((entry) => {
         const row = entry?.row;
         if (!(row instanceof HTMLElement) || !row.isConnected || row === anchorRow) {
           return;
@@ -574,9 +934,22 @@ export function createHomeScreenMethods24() {
         if (gap <= margin) {
           return;
         }
+        let hasRemainingHydrated = false;
         (entry.images || []).forEach((image) => {
-          released += this.releaseHomeLazyImage(image) ? 1 : 0;
+          if (this.releaseHomeLazyImage(image)) {
+            released += 1;
+          } else if (
+            image instanceof HTMLImageElement &&
+            image.isConnected &&
+            !image.dataset?.src &&
+            Boolean(String(image.getAttribute?.("src") || "").trim() || String(image.dataset?.originalSrc || "").trim())
+          ) {
+            hasRemainingHydrated = true;
+          }
         });
+        if (!hasRemainingHydrated) {
+          ownHydratedRows?.delete(row);
+        }
       });
       return released;
     },
@@ -594,11 +967,33 @@ export function createHomeScreenMethods24() {
         return false;
       }
       imageRequests.delete(image);
+      removeQueuedDirectImage(getDirectCommitState(this, false), image);
       delete image.dataset.originalSrc;
       image.dataset.src = original;
       image.removeAttribute("src");
       releaseHomeArtwork(painted);
       return true;
+    },
+    cancelHomeLazyImageDirectCommits({ restorePending = false } = {}) {
+      const state = getDirectCommitState(this, false);
+      if (!state) {
+        return 0;
+      }
+      cancelDirectAllHandles(state);
+      const drained = state.pendingVisible.splice(0).concat(state.pendingOffscreen.splice(0));
+      let restored = 0;
+      if (restorePending) {
+        drained.forEach((entry) => {
+          if (!entry || entry.isStale() || !entry.image?.isConnected) {
+            return;
+          }
+          imageRequests.delete(entry.image);
+          delete entry.image.dataset.originalSrc;
+          entry.image.dataset.src = entry.src;
+          restored += 1;
+        });
+      }
+      return restored;
     },
     releaseAllHomeLazyImages() {
       // TV runtimes keep the rendered home in the document while another
@@ -608,6 +1003,7 @@ export function createHomeScreenMethods24() {
       // while the other screen runs, and the next hydration pass refetches.
       // Query the document rather than the index, which cleanup may have
       // already dropped.
+      this.cancelHomeLazyImageDirectCommits({ restorePending: false });
       if (!this.container) {
         return 0;
       }
@@ -615,6 +1011,9 @@ export function createHomeScreenMethods24() {
       Array.from(this.container.querySelectorAll(HOME_LAZY_IMAGE_LIFECYCLE_SELECTOR)).forEach((image) => {
         released += this.releaseHomeLazyImage(image) ? 1 : 0;
       });
+      if (Object.prototype.hasOwnProperty.call(this, "hydratedHomeLazyRows")) {
+        this.hydratedHomeLazyRows?.clear?.();
+      }
       return released;
     },
     commitHomeLazyImageSources(queued = [], anchorNode = null, anchorRow = null) {
@@ -655,7 +1054,7 @@ export function createHomeScreenMethods24() {
         this.homeLazyImageCommitRaf = 0;
         let assigned = 0;
         while (pending.length && assigned < HOME_LEGACY_LAZY_HYDRATION_MAX_PER_FRAME) {
-          const { image, src, priority } = pending.shift();
+          const { image, src, row, priority } = pending.shift();
           if (!(image instanceof HTMLImageElement) || !image.isConnected) {
             continue;
           }
@@ -663,7 +1062,7 @@ export function createHomeScreenMethods24() {
           if (!currentSrc) {
             continue;
           }
-          this.assignHomeLazyImageSource(image, currentSrc || src, priority);
+          this.assignHomeLazyImageSource(image, currentSrc || src, priority, { row });
           assigned += 1;
         }
         if (pending.length) {

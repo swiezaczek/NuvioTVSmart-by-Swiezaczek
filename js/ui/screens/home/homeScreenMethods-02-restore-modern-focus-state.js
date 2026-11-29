@@ -2,13 +2,75 @@ import * as internals from "./homeScreenContext.js";
 import { isModernTvProfile } from "../../../platform/tvPerformancePolicy.js";
 import { getTvRuntimePerformanceProfile } from "../../../platform/tvRuntimePerformance.js";
 
+const activeCameraScrollContainers = new Set();
+
+function syncGlobalCameraScrollCount() {
+  try {
+    globalThis.__nuvioActiveCameraScrollCount = activeCameraScrollContainers.size;
+  } catch (_) {}
+}
+
+syncGlobalCameraScrollCount();
+
+export function isHomeCameraScrolling() {
+  return activeCameraScrollContainers.size > 0;
+}
+
+export function getHomeActiveCameraScrollCount() {
+  return activeCameraScrollContainers.size;
+}
+
+let cachedReducedMotionMatchMedia = null;
+let cachedPrefersReducedMotion = null;
+
+function getPrefersReducedMotion() {
+  const matchMediaFn = globalThis?.matchMedia;
+  if (typeof matchMediaFn !== "function") {
+    return false;
+  }
+  if (cachedReducedMotionMatchMedia === matchMediaFn && cachedPrefersReducedMotion !== null) {
+    return cachedPrefersReducedMotion;
+  }
+  cachedReducedMotionMatchMedia = matchMediaFn;
+  try {
+    const mql = matchMediaFn("(prefers-reduced-motion: reduce)");
+    cachedPrefersReducedMotion = Boolean(mql?.matches);
+    const onChange = (event) => {
+      cachedPrefersReducedMotion = Boolean(event?.matches ?? mql?.matches);
+    };
+    if (typeof mql?.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+    } else if (typeof mql?.addListener === "function") {
+      mql.addListener(onChange);
+    }
+    return cachedPrefersReducedMotion;
+  } catch (_) {
+    cachedPrefersReducedMotion = false;
+    return false;
+  }
+}
+
+export function markHomeCameraScrollActive(container, { force = false } = {}) {
+  if (!container) return;
+  if (!force && !isModernTvProfile(getTvRuntimePerformanceProfile())) return;
+  container.classList?.add?.("is-camera-scrolling");
+  activeCameraScrollContainers.add(container);
+  syncGlobalCameraScrollCount();
+}
+
+export function clearHomeCameraScrollActive(container) {
+  container?.classList?.remove?.("is-camera-scrolling");
+  if (container && activeCameraScrollContainers.delete(container)) {
+    syncGlobalCameraScrollCount();
+  }
+}
+
 function markCameraScrollActive(container) {
-  if (!container || !isModernTvProfile(getTvRuntimePerformanceProfile())) return;
-  container.classList.add("is-camera-scrolling");
+  markHomeCameraScrollActive(container);
 }
 
 function clearCameraScrollActive(container) {
-  container?.classList?.remove?.("is-camera-scrolling");
+  clearHomeCameraScrollActive(container);
 }
 
 function getContainerMaxScroll(container, axis) {
@@ -210,7 +272,7 @@ export function createHomeScreenMethods02() {
         container[property] = nextValue;
         return;
       }
-      const prefersReducedMotion = globalThis?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      const prefersReducedMotion = getPrefersReducedMotion();
       const effectiveDuration = Math.max(0, Number(duration || 0));
       const springMap = this.springScrollAnimations || (this.springScrollAnimations = new WeakMap());
       const springState = springMap.get(container);
@@ -265,12 +327,28 @@ export function createHomeScreenMethods02() {
       existing[key] = requestAnimationFrame(tick);
       map.set(container, existing);
     },
+    getActiveSpringScrollState(container, axis = "x") {
+      if (!container) {
+        return null;
+      }
+      const key = axis === "y" ? "y" : "x";
+      const springState = this.springScrollAnimations?.get?.(container);
+      const active = springState?.[key];
+      if (!active?.raf || !Number.isFinite(active.position)) {
+        return null;
+      }
+      return {
+        position: active.position,
+        target: Number(active.target || 0)
+      };
+    },
     animateSpringScroll(container, axis, targetValue, options = {}) {
       if (!container) {
         return;
       }
       const property = axis === "y" ? "scrollTop" : "scrollLeft";
-      const max = getContainerMaxScroll(container, axis);
+      const precomputedMax = Number(options?.maxScroll);
+      const max = Number.isFinite(precomputedMax) && precomputedMax >= 0 ? precomputedMax : getContainerMaxScroll(container, axis);
       const nextValue = Math.max(0, Math.min(max, Math.round(targetValue)));
       const key = axis === "y" ? "y" : "x";
       if (this.shouldUseImmediateFocusScroll()) {
@@ -278,7 +356,7 @@ export function createHomeScreenMethods02() {
         container[property] = nextValue;
         return;
       }
-      const prefersReducedMotion = globalThis?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      const prefersReducedMotion = getPrefersReducedMotion();
       if (prefersReducedMotion) {
         this.cancelScrollAnimation(container, axis);
         container[property] = nextValue;
@@ -318,7 +396,8 @@ export function createHomeScreenMethods02() {
 
       const stiffness = Number(options?.stiffness ?? (useFastTvSpring ? 1100 : MODERN_HOME_CONSTANTS.springScrollStiffness));
       const dampingRatio = Number(options?.dampingRatio ?? (useFastTvSpring ? 1.0 : MODERN_HOME_CONSTANTS.springScrollDampingRatio));
-      const initialPosition = Number(container[property] || 0);
+      const precomputedPosition = Number(options?.currentPosition);
+      const initialPosition = Number.isFinite(precomputedPosition) ? precomputedPosition : Number(container[property] || 0);
 
       const state = {
         target: nextValue,

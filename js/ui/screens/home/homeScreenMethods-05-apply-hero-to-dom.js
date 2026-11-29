@@ -57,6 +57,7 @@ export function createHomeScreenMethods05() {
       if (backdrop) {
         const src = display.backdrop || "";
         if (backdrop instanceof HTMLImageElement) {
+          backdrop.decoding = "async";
           const shouldFreezeBackdrop =
             Boolean(hero?.heroMetaEnriching) && String(backdrop.heroBackdropCanvasSrc || backdrop.getAttribute("src") || "").trim();
           if (!shouldFreezeBackdrop) {
@@ -364,10 +365,58 @@ export function createHomeScreenMethods05() {
       const preferredIndex = Number.isFinite(storedIndex) ? storedIndex : 0;
       return rowNodes[Math.max(0, Math.min(rowNodes.length - 1, preferredIndex))] || rowNodes[0];
     },
+    cancelDeferredNativeFocus() {
+      const timer = Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTimer") ? this.deferredNativeFocusTimer : null;
+      if (timer && typeof clearTimeout === "function") {
+        clearTimeout(timer);
+      }
+      this.deferredNativeFocusTimer = null;
+      this.deferredNativeFocusTarget = null;
+    },
+    scheduleDeferredNativeFocus(target, delayMs = 120) {
+      this.cancelDeferredNativeFocus();
+      if (!target || typeof setTimeout !== "function") {
+        return false;
+      }
+      this.deferredNativeFocusTarget = target;
+      this.deferredNativeFocusTimer = setTimeout(
+        () => {
+          this.flushDeferredNativeFocus();
+        },
+        Math.max(0, Number(delayMs || 0))
+      );
+      return true;
+    },
+    flushDeferredNativeFocus() {
+      const timer = Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTimer") ? this.deferredNativeFocusTimer : null;
+      const target = Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTarget") ? this.deferredNativeFocusTarget : null;
+      if (timer && typeof clearTimeout === "function") {
+        clearTimeout(timer);
+      }
+      this.deferredNativeFocusTimer = null;
+      this.deferredNativeFocusTarget = null;
+      if (!target || target.isConnected === false) {
+        return false;
+      }
+      if (this.container && typeof this.container.contains === "function" && !this.container.contains(target)) {
+        return false;
+      }
+      const currentFocused = typeof this.getCurrentFocusedNode === "function" ? this.getCurrentFocusedNode() : null;
+      if (currentFocused && currentFocused !== target) {
+        return false;
+      }
+      if (target.classList && typeof target.classList.contains === "function" && !target.classList.contains("focused")) {
+        return false;
+      }
+      this.focusWithoutAutoScroll(target, { suppressDelegatedFocus: true });
+      return true;
+    },
     focusWithoutAutoScroll(target, { suppressDelegatedFocus = false } = {}) {
+      this.cancelDeferredNativeFocus?.();
       if (suppressDelegatedFocus && target) {
         this.pendingDelegatedFocusTarget = target;
       }
+      this.lastNativeFocusAt = Date.now();
       focusWithoutAutoScroll(target);
     },
     getCurrentFocusedNode() {
@@ -380,6 +429,16 @@ export function createHomeScreenMethods05() {
     },
     setCurrentFocusedNode(node = null) {
       const next = node instanceof HTMLElement ? node : null;
+      if (this.currentFocusedNode !== next) {
+        if (this.collectionFocusGifTimer && typeof clearTimeout === "function") {
+          clearTimeout(this.collectionFocusGifTimer);
+          this.collectionFocusGifTimer = null;
+        }
+        if (this.collectionFocusGifRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this.collectionFocusGifRaf);
+          this.collectionFocusGifRaf = 0;
+        }
+      }
       if (this.activeCollectionFocusGifNode && this.activeCollectionFocusGifNode !== next) {
         // Android renders the overlay from `isFocused`; every focus move has to
         // drop the previous card's animated overlay, whatever moved the focus.
@@ -396,10 +455,15 @@ export function createHomeScreenMethods05() {
         current.classList.remove("focused");
       }
       if (!(target instanceof HTMLElement)) {
+        this.cancelDeferredNativeFocus?.();
         this.setCurrentFocusedNode(null);
         return null;
       }
       target.classList.add("focused");
+      const targetRowSection = target.closest?.(".home-modern-row, .home-row, .home-grid-section, .home-row-continue") || null;
+      if (targetRowSection) {
+        this.homeRowWindow?.focusSection?.(targetRowSection);
+      }
       this.setCurrentFocusedNode(target);
       this.focusWithoutAutoScroll(target, { suppressDelegatedFocus });
       this.scheduleHomeLazyImageHydration(target);

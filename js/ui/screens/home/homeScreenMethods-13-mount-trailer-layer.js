@@ -1,5 +1,6 @@
 import * as internals from "./homeScreenContext.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
+import { isVetroDirectTrailerEnabledAndConfigured, wasVetroTrailerUnavailable } from "../../../core/detail/vetroTrailerResolver.js";
 
 // YouTube draws its own startup chrome (title, share, transport controls) even
 // with controls=0 and only hides it a few seconds after playback starts. Keep
@@ -22,6 +23,22 @@ function setTrailerFrameMuted(frame, muted) {
       "*"
     );
   } catch (_) {}
+}
+
+function getOwnExpandedPosterCards(screen, { create = false } = {}) {
+  if (!screen) {
+    return null;
+  }
+  const hasOwn = Object.prototype.hasOwnProperty.call(screen, "activeExpandedPosterCards");
+  if (hasOwn && screen.activeExpandedPosterCards instanceof Set) {
+    return screen.activeExpandedPosterCards;
+  }
+  if (!create) {
+    return null;
+  }
+  const set = new Set();
+  screen.activeExpandedPosterCards = set;
+  return set;
 }
 
 export function createHomeScreenMethods13() {
@@ -74,6 +91,10 @@ export function createHomeScreenMethods13() {
           }
           container.classList.add("is-active");
           (this.mountedHomeTrailerLayers ||= new Set()).add(container);
+          const posterCard = container.closest?.(".home-poster-card");
+          if (posterCard) {
+            getOwnExpandedPosterCards(this, { create: true })?.add(posterCard);
+          }
           onReady?.();
           return;
         }
@@ -129,7 +150,13 @@ export function createHomeScreenMethods13() {
             this.setHeroTrailerActive?.(false);
             this.heroTrailerPlaybackState = null;
           } else {
-            container.closest?.(".home-poster-card")?.classList?.remove?.("is-trailer-active");
+            const posterCard = container.closest?.(".home-poster-card");
+            if (posterCard) {
+              posterCard.classList?.remove?.("is-trailer-active");
+              if (!posterCard.classList?.contains?.("is-expanded")) {
+                getOwnExpandedPosterCards(this)?.delete(posterCard);
+              }
+            }
           }
           this.clearTrailerLayer(container);
         };
@@ -242,6 +269,10 @@ export function createHomeScreenMethods13() {
         );
         container.appendChild(frame);
         (this.mountedHomeTrailerLayers ||= new Set()).add(container);
+        const framePosterCard = container.closest?.(".home-poster-card");
+        if (framePosterCard) {
+          getOwnExpandedPosterCards(this, { create: true })?.add(framePosterCard);
+        }
         return;
       }
       if (source.kind === "video" && source.url) {
@@ -363,6 +394,10 @@ export function createHomeScreenMethods13() {
         );
         container.appendChild(video);
         (this.mountedHomeTrailerLayers ||= new Set()).add(container);
+        const videoPosterCard = container.closest?.(".home-poster-card");
+        if (videoPosterCard) {
+          getOwnExpandedPosterCards(this, { create: true })?.add(videoPosterCard);
+        }
         const captionOptions = typeof homeTrailerCaptionOptions === "function" ? homeTrailerCaptionOptions() : {};
         if (typeof attachTrailerVideoStream === "function") {
           void attachTrailerVideoStream(video, source, {
@@ -401,13 +436,21 @@ export function createHomeScreenMethods13() {
       if (node instanceof HTMLElement && node !== excludeNode) {
         targets.add(node);
       }
-      Array.from(
-        this.container?.querySelectorAll(".home-main .home-poster-card.is-expanded, .home-main .home-poster-card.is-trailer-active") || []
-      ).forEach((card) => {
-        if (card !== excludeNode) {
-          targets.add(card);
-        }
-      });
+      if (this.expandedPosterNode instanceof HTMLElement && this.expandedPosterNode !== excludeNode) {
+        targets.add(this.expandedPosterNode);
+      }
+      const expandedSet = getOwnExpandedPosterCards(this);
+      if (expandedSet) {
+        expandedSet.forEach((card) => {
+          if (!card?.isConnected) {
+            expandedSet.delete(card);
+            return;
+          }
+          if (card !== excludeNode) {
+            targets.add(card);
+          }
+        });
+      }
       targets.forEach((target) => {
         const frame = target?.querySelector?.(".home-poster-frame") || null;
         const previousCardTransition = instant && target instanceof HTMLElement ? target.style.transition : "";
@@ -419,19 +462,23 @@ export function createHomeScreenMethods13() {
           frame.style.setProperty("transition", "none", "important");
         }
         target.classList.remove("is-expanded", "is-trailer-active", "is-expanded-backdrop-ready");
+        expandedSet?.delete(target);
         const trailerLayer = target.querySelector(".home-poster-trailer-layer");
         // Tearing down a YouTube frame blocks the main thread for ~0.4s on TVs;
         // pause and hide now, destroy after the collapse/sidebar animation.
         this.scheduleTrailerLayerCleanup(trailerLayer);
         if (instant && target instanceof HTMLElement) {
-          void target.offsetWidth;
+          // Restore transitions asynchronously after the collapsed frame paints
+          // instead of forcing a synchronous layout reflow inside keydown.
           requestAnimationFrame(() => {
-            if (target.isConnected) {
-              target.style.transition = previousCardTransition;
-            }
-            if (frame instanceof HTMLElement && frame.isConnected) {
-              frame.style.transition = previousFrameTransition;
-            }
+            requestAnimationFrame(() => {
+              if (target.isConnected) {
+                target.style.transition = previousCardTransition;
+              }
+              if (frame instanceof HTMLElement && frame.isConnected) {
+                frame.style.transition = previousFrameTransition;
+              }
+            });
           });
         }
       });
@@ -449,13 +496,25 @@ export function createHomeScreenMethods13() {
       if (!this.isModernPosterNode(node)) {
         return;
       }
-      const hasOtherExpandedPosters = Array.from(
-        this.container?.querySelectorAll(".home-main .home-poster-card.is-expanded, .home-main .home-poster-card.is-trailer-active") || []
-      ).some((card) => card !== node);
+      let hasOtherExpandedPosters = false;
+      const expandedSet = getOwnExpandedPosterCards(this);
+      if (expandedSet) {
+        for (const card of expandedSet) {
+          if (!card?.isConnected) {
+            expandedSet.delete(card);
+            continue;
+          }
+          if (card !== node) {
+            hasOtherExpandedPosters = true;
+            break;
+          }
+        }
+      }
       if ((this.expandedPosterNode && this.expandedPosterNode !== node) || hasOtherExpandedPosters) {
         this.collapseFocusedPoster(this.expandedPosterNode, { excludeNode: node });
       }
       node.classList.add("is-expanded");
+      getOwnExpandedPosterCards(this, { create: true })?.add(node);
       this.hydrateFocusedPosterAssets(node);
       this.expandedPosterNode = node;
       requestAnimationFrame(() => {
@@ -536,6 +595,16 @@ export function createHomeScreenMethods13() {
               ...directSource,
               fallbackYoutube: youtubeSource
             };
+          }
+          const checkVetroUnavailable = typeof wasVetroTrailerUnavailable === "function" ? wasVetroTrailerUnavailable : null;
+          const checkVetroActive =
+            typeof isVetroDirectTrailerEnabledAndConfigured === "function" ? isVetroDirectTrailerEnabledAndConfigured : null;
+          // When the local Vetro Shard is enabled/reachable and explicitly returned
+          // HTTP 422 (restricted/unavailable video), skip mounting the heavy YouTube
+          // iframe during Home/FolderDetail background hover previews to avoid
+          // freezing the main thread while browsing. Detail keeps explicit fallback.
+          if (checkVetroUnavailable?.(youtubeSource.ytId) && (checkVetroActive ? checkVetroActive() : true)) {
+            return null;
           }
         }
         return apiResolved;

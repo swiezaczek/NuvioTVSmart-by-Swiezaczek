@@ -119,11 +119,19 @@ export function createMetaDetailsScreenMethods27() {
         cancelAnimationFrame(this.episodeVirtualSyncRaf);
         this.episodeVirtualSyncRaf = null;
       }
+      if (this._sectionsUpdateBatchTimer) {
+        clearTimeout(this._sectionsUpdateBatchTimer);
+        this._sectionsUpdateBatchTimer = null;
+        this._sectionsUpdateBatchToken = null;
+        this._sectionsUpdateBatchShell = null;
+      }
       if (this._sectionsUpdateRaf) {
         const cancelRaf = typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout;
         cancelRaf(this._sectionsUpdateRaf);
         this._sectionsUpdateRaf = null;
       }
+      this._pendingSectionsMeta = null;
+      this._pendingSectionsFocusRestore = null;
       this.episodeThumbnailPrefetchCache = new Set();
       if (this.episodeThumbObserver) {
         try {

@@ -16,7 +16,9 @@ export function createFolderDetailScreenMethods02() {
       }
       if (!background) {
         this.tabs[tabIndex] = { ...tab, loading: true, error: "" };
-        this.rebuildAllTab();
+        if (!this.useHomeFollowLayout) {
+          this.rebuildAllTab();
+        }
         if (append) {
           this.scheduleRender();
         } else {
@@ -74,7 +76,9 @@ export function createFolderDetailScreenMethods02() {
       if (token !== this.folderLoadToken || Router.getCurrent() !== "folderDetail") {
         return;
       }
-      this.rebuildAllTab();
+      if (!this.useHomeFollowLayout) {
+        this.rebuildAllTab();
+      }
       const refreshWatchedPromise = background ? null : this.refreshWatchedTitleIds();
       if (background || append) {
         this.scheduleRender();
@@ -83,6 +87,9 @@ export function createFolderDetailScreenMethods02() {
       }
       void refreshWatchedPromise?.then(() => {
         if (token !== this.folderLoadToken || Router.getCurrent() !== "folderDetail") {
+          return;
+        }
+        if (!this.folderDetailRenderTimer && this.syncWatchedBadgesInDom?.()) {
           return;
         }
         if (background || append) {

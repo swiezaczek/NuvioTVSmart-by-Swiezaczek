@@ -516,54 +516,86 @@ export function createMetaDetailsScreenMethods16() {
         }
       });
     },
-    bindDetailChrome() {
-      this.container
-        ?.querySelector(".series-detail-shell")
-        ?.style.setProperty(
-          "--detail-episode-radius",
-          `${Math.max(0, Number(LayoutPreferences.get().posterCardCornerRadiusDp ?? 12)) * 2}px`
-        );
-      const logo = this.container?.querySelector(".series-detail-logo");
-      if (logo) {
-        logo.onerror = () => {
-          const title = document.createElement("h1");
-          title.className = "series-detail-title";
-          title.textContent = logo.alt;
-          logo.replaceWith(title);
-        };
-        if (logo.complete && !logo.naturalWidth) logo.onerror();
+    bindDetailChrome(options = {}) {
+      const {
+        heroChanged = true,
+        episodesChanged = true,
+        insightChanged = true,
+        rebindEvents = true
+      } = options && typeof options === "object" ? options : {};
+      const shell = this.container?.querySelector(".series-detail-shell");
+      const description = heroChanged ? this.container?.querySelector(".series-detail-description") : null;
+      const preview = description?.querySelector(".detail-synopsis-preview") || null;
+      // Read preview geometry BEFORE mutating --detail-episode-radius or DOM so
+      // bindDetailChrome never triggers an interleaved forced sync layout.
+      const truncated = preview ? preview.scrollHeight > preview.clientHeight + 1 : false;
+
+      if (shell) {
+        const desiredRadius = `${Math.max(0, Number(LayoutPreferences.get().posterCardCornerRadiusDp ?? 12)) * 2}px`;
+        const currentRadius =
+          typeof shell.style?.getPropertyValue === "function"
+            ? shell.style.getPropertyValue("--detail-episode-radius")
+            : shell.dataset?.detailEpisodeRadius || "";
+        if (currentRadius !== desiredRadius) {
+          shell.style?.setProperty?.("--detail-episode-radius", desiredRadius);
+          if (shell.dataset) {
+            shell.dataset.detailEpisodeRadius = desiredRadius;
+          }
+        }
       }
-      void this.refreshPreviewWatchedBadges();
-      this.observeEpisodeThumbnails();
-      const description = this.container?.querySelector(".series-detail-description");
-      const preview = description?.querySelector(".detail-synopsis-preview");
-      if (preview) {
-        const truncated = preview.scrollHeight > preview.clientHeight + 1;
-        description.classList.toggle("focusable", truncated);
-        if (truncated) description.setAttribute("role", "button");
-        else description.removeAttribute("role");
-        description.tabIndex = -1;
-        description.querySelector(".detail-synopsis-more").hidden = !truncated;
-        this._detailFocusListCache = null;
+      if (heroChanged) {
+        const logo = this.container?.querySelector(".series-detail-logo");
+        if (logo) {
+          logo.onerror = () => {
+            const title = document.createElement("h1");
+            title.className = "series-detail-title";
+            title.textContent = logo.alt;
+            logo.replaceWith(title);
+          };
+          if (logo.complete && !logo.naturalWidth) logo.onerror();
+        }
+        if (preview && description) {
+          description.classList.toggle("focusable", truncated);
+          if (truncated) description.setAttribute("role", "button");
+          else description.removeAttribute("role");
+          description.tabIndex = -1;
+          const moreNode = description.querySelector(".detail-synopsis-more");
+          if (moreNode) {
+            moreNode.hidden = !truncated;
+          }
+          this._detailFocusListCache = null;
+        }
+      }
+      if (insightChanged) {
+        void this.refreshPreviewWatchedBadges();
+      }
+      if (episodesChanged) {
+        this.observeEpisodeThumbnails();
       }
       const content = this.container?.querySelector(".series-detail-content");
       if (!content) {
         return;
       }
-      if (this.detailScrollHandler) {
-        content.removeEventListener("scroll", this.detailScrollHandler);
+      const needsScrollBind = rebindEvents || !this.detailScrollHandler || this.detailScrollContent !== content;
+      if (needsScrollBind) {
+        if (this.detailScrollHandler && this.detailScrollContent) {
+          this.detailScrollContent.removeEventListener("scroll", this.detailScrollHandler);
+        } else if (this.detailScrollHandler) {
+          content.removeEventListener("scroll", this.detailScrollHandler);
+        }
+        const cachedShell = shell;
+        this.detailScrollHandler = (event = null) => {
+          if (!cachedShell || cachedShell.isConnected === false) {
+            return;
+          }
+          if (event && this.isTrailerPlaying && this.trailerPlaybackMode === "autoplay") {
+            this.stopTrailerPlayback({ restartAutoplay: false });
+          }
+          cachedShell.classList.toggle("detail-scrolled", content.scrollTop > 160);
+        };
+        this.detailScrollContent = content;
+        content.addEventListener("scroll", this.detailScrollHandler, { passive: true });
       }
-      this.detailScrollHandler = (event = null) => {
-        const shell = this.container?.querySelector(".series-detail-shell");
-        if (!shell) {
-          return;
-        }
-        if (event && this.isTrailerPlaying && this.trailerPlaybackMode === "autoplay") {
-          this.stopTrailerPlayback({ restartAutoplay: false });
-        }
-        shell.classList.toggle("detail-scrolled", content.scrollTop > 160);
-      };
-      content.addEventListener("scroll", this.detailScrollHandler, { passive: true });
       if (this.episodeTrackScrollNode && this.episodeTrackScrollHandler) {
         this.episodeTrackScrollNode.removeEventListener("scroll", this.episodeTrackScrollHandler);
       }
@@ -572,91 +604,143 @@ export function createMetaDetailsScreenMethods16() {
       // scroll event repeats DOM work on each frame and makes TV navigation stutter.
       this.episodeTrackScrollNode = null;
       this.episodeTrackScrollHandler = null;
-      if (this.detailFocusHandler) {
-        this.container.removeEventListener("focusin", this.detailFocusHandler, true);
-      }
-      this.detailFocusHandler = (event) => {
-        const target = event?.target;
-        if (!(target instanceof HTMLElement) || !this.container?.contains(target)) {
-          return;
+      const needsFocusBind = rebindEvents || !this.detailFocusHandler || this.detailFocusContainer !== this.container;
+      if (needsFocusBind) {
+        if (this.detailFocusHandler) {
+          (this.detailFocusContainer || this.container).removeEventListener("focusin", this.detailFocusHandler, true);
         }
-        if (!this.isTrailerPlaying) {
-          if (target.matches('.series-detail-actions [data-action="playDefault"]')) {
-            this.restartTrailerAutoplayTimer();
-          } else if (this.trailerAutoplayTimer) {
-            clearTimeout(this.trailerAutoplayTimer);
-            this.trailerAutoplayTimer = null;
+        const shouldDeferFocusSwitch = () => {
+          try {
+            return Boolean(
+              (typeof this.isPerformanceConstrained === "function" && this.isPerformanceConstrained()) ||
+              globalThis?.document?.body?.classList?.contains("legacy-tizen") ||
+              globalThis?.document?.documentElement?.classList?.contains("legacy-tizen")
+            );
+          } catch (_) {
+            return false;
           }
-        }
-        if (target.matches(".series-season-btn.focusable")) {
-          const season = Number(target.dataset.season || 0);
-          if (season >= 0 && season !== this.selectedSeason) {
-            // Tizen fast path: moving focus across the season row rebuilt the
-            // whole episode track per button. Wait for focus to settle on
-            // fast-path runtimes; only the last season loads.
-            let deferSeason = false;
-            try {
-              deferSeason =
-                (typeof this.isPerformanceConstrained === "function" && this.isPerformanceConstrained()) ||
-                globalThis?.document?.body?.classList?.contains("legacy-tizen") ||
-                globalThis?.document?.documentElement?.classList?.contains("legacy-tizen");
-            } catch (_) {}
-            if (deferSeason) {
-              if (this.seasonSwitchTimer) {
-                clearTimeout(this.seasonSwitchTimer);
+        };
+        this.detailFocusHandler = (event) => {
+          const target = event?.target;
+          if (!(target instanceof HTMLElement) || !this.container?.contains(target)) {
+            return;
+          }
+          if (this.seasonSwitchTimer) {
+            clearTimeout(this.seasonSwitchTimer);
+            this.seasonSwitchTimer = null;
+          }
+          if (!this.isTrailerPlaying) {
+            if (target.matches('.series-detail-actions [data-action="playDefault"]')) {
+              this.restartTrailerAutoplayTimer();
+            } else if (this.trailerAutoplayTimer) {
+              clearTimeout(this.trailerAutoplayTimer);
+              this.trailerAutoplayTimer = null;
+            }
+          }
+          if (target.matches(".series-season-btn.focusable")) {
+            const season = Number(target.dataset.season || 0);
+            if (season >= 0 && season !== this.selectedSeason) {
+              // Tizen fast path: moving focus across the season row rebuilt the
+              // whole episode track per button. Wait for focus to settle on
+              // fast-path runtimes; only the last season loads.
+              if (shouldDeferFocusSwitch()) {
+                const pendingSeason = season;
+                const token = this.detailLoadToken;
+                this.seasonSwitchTimer = setTimeout(() => {
+                  this.seasonSwitchTimer = null;
+                  if (token !== this.detailLoadToken || Router.getCurrent?.() !== "detail") {
+                    return;
+                  }
+                  const live = this.container?.querySelector(".series-season-btn.focusable.focused") || null;
+                  if (Number(live?.dataset?.season ?? -1) === pendingSeason && pendingSeason !== this.selectedSeason) {
+                    this.selectSeason(pendingSeason);
+                  }
+                }, 250);
+                return;
               }
-              const pendingSeason = season;
-              this.seasonSwitchTimer = setTimeout(() => {
-                this.seasonSwitchTimer = null;
-                if (Router.getCurrent?.() !== "detail") {
-                  return;
-                }
-                const live = this.container?.querySelector(".series-season-btn.focusable.focused") || null;
-                if (Number(live?.dataset?.season ?? -1) === pendingSeason && pendingSeason !== this.selectedSeason) {
-                  this.selectSeason(pendingSeason);
-                }
-              }, 250);
+              this.selectSeason(season);
+            }
+            return;
+          }
+          if (target.matches(".series-insight-tab.focusable")) {
+            const tab = String(target.dataset.tab || "");
+            if (!tab) {
               return;
             }
-            this.selectSeason(season);
-          }
-          return;
-        }
-        if (target.matches(".series-insight-tab.focusable")) {
-          const tab = String(target.dataset.tab || "");
-          if (!tab) {
+            const applyInsightTab = () => {
+              if (isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.seriesInsightTab) {
+                this.seriesInsightTab = ["cast", "ratings", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
+                this.updateRenderedDetailSections(this.meta);
+                return;
+              }
+              if (!isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.movieInsightTab) {
+                this.movieInsightTab = ["cast", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
+                this.updateRenderedDetailSections(this.meta);
+              }
+            };
+            const isChanged = isSeriesDetailMeta(this.meta, this.episodes) ? tab !== this.seriesInsightTab : tab !== this.movieInsightTab;
+            if (!isChanged) {
+              return;
+            }
+            if (shouldDeferFocusSwitch()) {
+              const token = this.detailLoadToken;
+              this.seasonSwitchTimer = setTimeout(() => {
+                this.seasonSwitchTimer = null;
+                if (token !== this.detailLoadToken || Router.getCurrent?.() !== "detail") {
+                  return;
+                }
+                const live = this.container?.querySelector(".series-insight-tab.focusable.focused") || null;
+                if (String(live?.dataset?.tab || "") === tab) {
+                  applyInsightTab();
+                }
+              }, 220);
+              return;
+            }
+            applyInsightTab();
             return;
           }
-          if (isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.seriesInsightTab) {
-            this.seriesInsightTab = ["cast", "ratings", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
-            this.updateRenderedDetailSections(this.meta);
-            return;
+          if (target.matches(".series-rating-season.focusable")) {
+            const season = Number(target.dataset.season || 0);
+            if (season > 0 && season !== this.selectedRatingSeason) {
+              const applyRatingSeason = () => {
+                this.selectedRatingSeason = season;
+                this.updateRenderedDetailSections(this.meta, { selector: `.series-rating-season[data-season="${season}"]` });
+              };
+              if (shouldDeferFocusSwitch()) {
+                const token = this.detailLoadToken;
+                this.seasonSwitchTimer = setTimeout(() => {
+                  this.seasonSwitchTimer = null;
+                  if (token !== this.detailLoadToken || Router.getCurrent?.() !== "detail") {
+                    return;
+                  }
+                  const live = this.container?.querySelector(".series-rating-season.focusable.focused") || null;
+                  if (Number(live?.dataset?.season ?? -1) === season && season !== this.selectedRatingSeason) {
+                    applyRatingSeason();
+                  }
+                }, 220);
+                return;
+              }
+              applyRatingSeason();
+            }
           }
-          if (!isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.movieInsightTab) {
-            this.movieInsightTab = ["cast", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
-            this.updateRenderedDetailSections(this.meta);
-          }
-          return;
-        }
-        if (target.matches(".series-rating-season.focusable")) {
-          const season = Number(target.dataset.season || 0);
-          if (season > 0 && season !== this.selectedRatingSeason) {
-            this.selectedRatingSeason = season;
-            this.render(this.meta, { selector: `.series-rating-season[data-season="${season}"]` });
-          }
-        }
-      };
-      this.container.addEventListener("focusin", this.detailFocusHandler, true);
-      if (this.detailClickHandler) {
-        this.container.removeEventListener("click", this.detailClickHandler, true);
+        };
+        this.detailFocusContainer = this.container;
+        this.container.addEventListener("focusin", this.detailFocusHandler, true);
       }
-      this.detailClickHandler = () => {
-        if (this.isTrailerPlaying && this.trailerPlaybackMode === "autoplay") {
-          this.stopTrailerPlayback({ restartAutoplay: false });
-          return;
+      const needsClickBind = rebindEvents || !this.detailClickHandler || this.detailClickContainer !== this.container;
+      if (needsClickBind) {
+        if (this.detailClickHandler) {
+          (this.detailClickContainer || this.container).removeEventListener("click", this.detailClickHandler, true);
         }
-      };
-      this.container.addEventListener("click", this.detailClickHandler, true);
+        this.detailClickHandler = () => {
+          if (this.isTrailerPlaying && this.trailerPlaybackMode === "autoplay") {
+            this.stopTrailerPlayback({ restartAutoplay: false });
+            return;
+          }
+        };
+        this.detailClickContainer = this.container;
+        this.container.addEventListener("click", this.detailClickHandler, true);
+      }
       this.detailScrollHandler();
       this.restoreChromeState();
       if (!this.isTrailerPlaying || (!this.trailerUiRefs?.video && !this.trailerUiRefs?.frame)) {
@@ -666,7 +750,9 @@ export function createMetaDetailsScreenMethods16() {
         this.restartTrailerAutoplayTimer();
       }
       this.restorePendingFocus();
-      this.syncEpisodeTitleMarquee();
+      if (episodesChanged) {
+        this.syncEpisodeTitleMarquee();
+      }
     },
     restoreChromeState() {
       const content = this.container?.querySelector(".series-detail-content");

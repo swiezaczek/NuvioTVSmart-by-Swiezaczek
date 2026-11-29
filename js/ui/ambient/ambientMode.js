@@ -114,6 +114,52 @@ function loadImage(url, signal) {
     image.src = url;
   });
 }
+function isCurrentScreenTrailerPlaying(screen) {
+  if (!screen) return false;
+  if (screen.isTrailerPlaying && typeof screen.getTrailerPlaybackSnapshot === "function") {
+    const state = screen.getTrailerPlaybackSnapshot();
+    if (state && !state.paused && !state.loading) return true;
+  }
+  // HomeScreen tracks mounted trailer layers in a Set so Ambient's 1Hz tick
+  // avoids scanning hundreds of catalog rows with querySelectorAll when idle.
+  const mountedLayers = screen.mountedHomeTrailerLayers;
+  if (
+    mountedLayers &&
+    typeof mountedLayers.size === "number" &&
+    typeof mountedLayers[Symbol.iterator] === "function"
+  ) {
+    if (!mountedLayers.size) return false;
+    for (const layer of mountedLayers) {
+      if (!layer || layer.isConnected === false) continue;
+      const video = layer.querySelector?.(".home-inline-trailer-video");
+      if (
+        video &&
+        video.isConnected !== false &&
+        !video.paused &&
+        !video.ended &&
+        video.readyState >= 2 &&
+        video.dataset?.ambientTrailerLooped !== "true"
+      ) {
+        return true;
+      }
+      const frame = layer.querySelector?.(".home-inline-trailer-frame");
+      if (frame && frame.isConnected !== false && frame.dataset?.ambientTrailerPlaying === "true") {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (
+    typeof screen.getHomeTrailerLayers === "function" &&
+    typeof screen.container?.getElementsByTagName === "function" &&
+    screen.container.getElementsByTagName("iframe").length === 0 &&
+    screen.container.getElementsByTagName("video").length === 0
+  ) {
+    return false;
+  }
+  return isAmbientTrailerPlaying(screen);
+}
+
 export const AmbientMode = {
   showing: false,
   slides: [],
@@ -210,7 +256,7 @@ export const AmbientMode = {
       if (this.showing) this.dismiss();
       return;
     }
-    const trailerPlaying = isAmbientTrailerPlaying(Router.getCurrentScreen?.());
+    const trailerPlaying = isCurrentScreenTrailerPlaying(Router.getCurrentScreen?.());
     if (route !== this.idleRoute || trailerPlaying || this.trailerPlaying !== trailerPlaying) {
       // A completed/paused trailer starts a fresh idle period, as on Android.
       this.lastInteraction = now();

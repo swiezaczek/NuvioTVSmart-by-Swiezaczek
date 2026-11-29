@@ -79,25 +79,12 @@
 
 .home-screen-shell.home-layout-modern .home-modern-rows-scroll {
   min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 48px;
+  display: block;
   padding: 0 0 var(--modern-rows-viewport-padding-bottom);
 }
 
-.home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-modern-rows-scroll {
-  gap: 48px;
-}
-
 .home-screen-shell.home-layout-modern .home-modern-catalogs {
-  display: flex;
-  flex-direction: column;
-  /* Android spacing.xl = 24dp = 48px between rows. */
-  gap: 48px;
-}
-
-.home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-modern-catalogs {
-  gap: 48px;
+  display: block;
 }
 
 .home-screen-shell.home-layout-modern .home-row {
@@ -109,8 +96,14 @@
   min-height: 0;
   position: relative;
   z-index: 2;
-  margin-bottom: 0;
+  margin-top: 0;
+  /* Android spacing.xl = 24dp = 48px between rows. */
+  margin-bottom: 48px;
   padding-top: 0;
+}
+
+.home-screen-shell.home-layout-modern .home-modern-catalogs > .home-row:last-child {
+  margin-bottom: 0;
 }
 
 .home-screen-shell.home-layout-modern .home-row-head,
@@ -157,7 +150,8 @@ body:not(.legacy-webos):not(.webos-unpromoted-home-tracks):not(.performance-cons
 }
 
 .home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-row-continue {
-  margin-bottom: 18px;
+  /* 48px row gap + 18px extra landscape CW spacing (matches prior flex gap + margin-bottom). */
+  margin-bottom: 66px;
 }
 
 .home-screen-shell.home-layout-modern .home-hero-indicators {

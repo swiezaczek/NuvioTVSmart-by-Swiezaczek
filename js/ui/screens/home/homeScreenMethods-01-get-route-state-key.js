@@ -18,7 +18,24 @@ export function createHomeScreenMethods01() {
       return "home";
     },
     captureRouteState() {
-      return this.captureCurrentContentFocusState() || this.captureCurrentFocusState();
+      this.flushDeferredNativeFocus?.();
+      const captured = this.captureCurrentContentFocusState() || this.captureCurrentFocusState();
+      if (captured?.layoutMode) {
+        const currentFocused = this.getCurrentFocusedNode?.() || null;
+        const sidebarFocused = Boolean(currentFocused?.closest?.(".home-sidebar, .modern-sidebar-panel"));
+        if (!sidebarFocused) {
+          this.savedFocusStates = {
+            ...(this.savedFocusStates || {}),
+            [captured.layoutMode]: captured
+          };
+          this.lastRouteStateCapturedAt = Date.now();
+          this.lastRouteStateCapturedFocusedNode = currentFocused;
+        } else {
+          this.lastRouteStateCapturedAt = 0;
+          this.lastRouteStateCapturedFocusedNode = null;
+        }
+      }
+      return captured;
     },
     captureCurrentFocusState() {
       const layoutMode = String(this.renderedLayoutMode || this.layoutMode || "").toLowerCase();

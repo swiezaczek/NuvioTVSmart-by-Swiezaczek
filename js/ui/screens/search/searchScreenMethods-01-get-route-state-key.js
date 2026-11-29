@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./searchScreen.js";
+import { syncSidebarStateClasses } from "../../components/sidebarNavigation.js";
 
 export function createSearchScreenMethods01() {
   const {
@@ -282,6 +283,7 @@ export function createSearchScreenMethods01() {
             </main>
           </div>
         `;
+      syncSidebarStateClasses(this.container);
       this.searchRouteEnterPending = false;
     },
     async reloadRows() {

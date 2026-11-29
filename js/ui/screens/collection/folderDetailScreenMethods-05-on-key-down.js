@@ -136,6 +136,7 @@ export function createFolderDetailScreenMethods05() {
     },
     consumeBackRequest() {
       if (this.useHomeFollowLayout) {
+        HomeScreen.flushDeferredNativeFocus?.call(this);
         if (this._homeHoldDialog) {
           this._homeHoldDialog.destroy();
           if (this.continueWatchingMenu) {
@@ -173,10 +174,14 @@ export function createFolderDetailScreenMethods05() {
       return false;
     },
     cleanup() {
+      HomeScreen.cancelDeferredNativeFocus?.call(this);
       this.folderLoadToken = (this.folderLoadToken || 0) + 1;
       this._trackPaginationInFlight?.clear?.();
       this._trackPaginationFailed?.clear?.();
       this._folderNavRowCache = null;
+      this.renderedMarkup = "";
+      this.renderedRowMarkups = null;
+      this.rowMarkupCache = null;
       if (this._folderResizeHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("resize", this._folderResizeHandler);
         this._folderResizeHandler = null;
@@ -220,6 +225,46 @@ export function createFolderDetailScreenMethods05() {
         HomeScreen.collapseFocusedPoster?.call(this);
         HomeScreen.clearHomeTrailerLayers?.call(this);
         HomeScreen.teardownModernTrackScrollPagination?.call(this);
+        if (this.homeLazyImageHydrationRaf) {
+          globalThis.cancelAnimationFrame?.(this.homeLazyImageHydrationRaf);
+          this.homeLazyImageHydrationRaf = 0;
+        }
+        if (this.homeViewportSettleHydrationTimer) {
+          clearTimeout(this.homeViewportSettleHydrationTimer);
+          this.homeViewportSettleHydrationTimer = null;
+        }
+        if (this.homeLazyImageHydrationSettleTimer) {
+          clearTimeout(this.homeLazyImageHydrationSettleTimer);
+          this.homeLazyImageHydrationSettleTimer = null;
+        }
+        if (this.homeLazyImageNeighborTimer) {
+          clearTimeout(this.homeLazyImageNeighborTimer);
+          this.homeLazyImageNeighborTimer = null;
+        }
+        if (this.homeLazyImageQuietPrefetchTimer) {
+          clearTimeout(this.homeLazyImageQuietPrefetchTimer);
+          this.homeLazyImageQuietPrefetchTimer = null;
+        }
+        if (this.homeLazyImageCommitRaf) {
+          globalThis.cancelAnimationFrame?.(this.homeLazyImageCommitRaf);
+          this.homeLazyImageCommitRaf = 0;
+        }
+        this.homeLazyImageCommitQueue = [];
+        this.homeLazyImageCommitOrder = 0;
+        HomeScreen.cancelHomeLazyImageDirectCommits?.call(this, { restorePending: false });
+        this.pendingHomeLazyImageAnchor = null;
+        this.pendingHomeLazyImageFocusedRowOnly = false;
+        this.pendingHomeLazyImageIncludeLookaheadRows = false;
+        this.pendingHomeLazyImageIncludeNeighborRows = false;
+        this.pendingHomeLazyImageSettleRefreshIndex = false;
+        this.pendingHomeLazyImageSettleViewportChanged = false;
+        this.homeLazyImageHydrationNeedsFullScan = false;
+        this.homeLazyImageHydrationNeedsIndexRefresh = false;
+        this.homeLazyImageHydrationIndex = null;
+        this.homeLazyImageEntriesByRow = null;
+        this.homeLazyImageEntriesIndexRef = null;
+        this.hydratedHomeLazyRows = null;
+        this.lastHomeLazyImageHydrationAnchorRow = null;
         if (this.homeViewportFocusSyncTimer) {
           clearTimeout(this.homeViewportFocusSyncTimer);
           this.homeViewportFocusSyncTimer = null;

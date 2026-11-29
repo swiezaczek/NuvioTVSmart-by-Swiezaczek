@@ -7,6 +7,14 @@ export function createHomeScreenMethods30() {
 
   return {
     cleanup({ discardPreservedDom = false } = {}) {
+      this.cancelDeferredNativeFocus?.();
+      if (Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTimer")) {
+        if (this.deferredNativeFocusTimer && typeof clearTimeout === "function") {
+          clearTimeout(this.deferredNativeFocusTimer);
+        }
+        this.deferredNativeFocusTimer = null;
+        this.deferredNativeFocusTarget = null;
+      }
       this.homeRowWindow?.destroy();
       this.homeRowWindow = null;
       this.homeRowWindowRoot = null;
@@ -47,7 +55,23 @@ export function createHomeScreenMethods30() {
       this.continueWatchingMenu = null;
       this.posterHoldMenu = null;
       this.posterListPicker = null;
-      this.persistCurrentFocusState();
+      const lastCapturedAt = Object.prototype.hasOwnProperty.call(this, "lastRouteStateCapturedAt")
+        ? Number(this.lastRouteStateCapturedAt || 0)
+        : 0;
+      const lastCapturedNode = Object.prototype.hasOwnProperty.call(this, "lastRouteStateCapturedFocusedNode")
+        ? this.lastRouteStateCapturedFocusedNode
+        : null;
+      const layoutModeKey = String(this.renderedLayoutMode || this.layoutMode || "").toLowerCase();
+      const recentlyCapturedSameFocus =
+        lastCapturedAt > 0 &&
+        Date.now() - lastCapturedAt < 100 &&
+        Boolean(layoutModeKey && this.savedFocusStates?.[layoutModeKey]) &&
+        lastCapturedNode === (typeof this.getCurrentFocusedNode === "function" ? this.getCurrentFocusedNode() : null);
+      this.lastRouteStateCapturedAt = 0;
+      this.lastRouteStateCapturedFocusedNode = null;
+      if (!recentlyCapturedSameFocus) {
+        this.persistCurrentFocusState();
+      }
       this.homeLoadToken = (this.homeLoadToken || 0) + 1;
       this.homeDeferredLoadInFlightToken = null;
       if (this.homeDeferredRowsFlushTimer) {
@@ -170,15 +194,22 @@ export function createHomeScreenMethods30() {
       }
       this.homeLazyImageCommitQueue = [];
       this.homeLazyImageCommitOrder = 0;
+      this.cancelHomeLazyImageDirectCommits?.({ restorePending: true });
       this.pendingHomeLazyImageAnchor = null;
       this.pendingHomeLazyImageFocusedRowOnly = false;
+      this.pendingHomeLazyImageIncludeLookaheadRows = false;
       this.pendingHomeLazyImageIncludeNeighborRows = false;
       this.pendingHomeLazyImageSettleRefreshIndex = false;
       this.pendingHomeLazyImageSettleViewportChanged = false;
       this.homeLazyImageHydrationNeedsFullScan = false;
       this.homeLazyImageHydrationNeedsIndexRefresh = false;
       this.homeLazyImageHydrationIndex = null;
+      this.homeLazyImageEntriesByRow = null;
+      this.homeLazyImageEntriesIndexRef = null;
       this.lastHomeLazyImageHydrationAnchorRow = null;
+      if (Object.prototype.hasOwnProperty.call(this, "activeExpandedPosterCards")) {
+        this.activeExpandedPosterCards?.clear?.();
+      }
       this.lastDirectionalKeyAtByDirection = {};
       this.homeTruncationScope = null;
       if (this.boundHomeEventContainer) {
@@ -232,6 +263,7 @@ export function createHomeScreenMethods30() {
         // Without a retained DOM the cards are about to be discarded: hand the
         // painted urls back, then drop the workers and every blob they produced.
         this.releaseAllHomeLazyImages();
+        this.hydratedHomeLazyRows = null;
         resetHomeArtworkRescaler();
         resetHeroLogoRescaleCache();
         this.homeDomPreserved = false;

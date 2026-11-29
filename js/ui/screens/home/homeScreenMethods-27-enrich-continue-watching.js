@@ -4,7 +4,57 @@ import {
   isServerContentId,
   resolveContinueWatchingSeriesContentId
 } from "./continueWatchingSeriesIdentity.js";
+import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 import * as internals from "./homeScreenContext.js";
+
+const CW_IMMEDIATE_ENRICH_COUNT = 12;
+const CW_BACKGROUND_ENRICH_QUIET_MS = 1500;
+const CW_BACKGROUND_ENRICH_POLL_MS = 200;
+const CW_BACKGROUND_ENRICH_CHUNK_SIZE = 6;
+
+function isContinueWatchingCameraActive(screen) {
+  if (typeof isHomeCameraScrolling === "function" && isHomeCameraScrolling()) {
+    return true;
+  }
+  if (Number(globalThis?.__nuvioActiveCameraScrollCount || 0) > 0) {
+    return true;
+  }
+  if (typeof screen?.isModernHydrationScrollActive === "function" && screen.isModernHydrationScrollActive()) {
+    return true;
+  }
+  if (typeof screen?.isModernVerticalScrollActive === "function" && screen.isModernVerticalScrollActive()) {
+    return true;
+  }
+  return false;
+}
+
+async function waitForContinueWatchingBackgroundQuiet(screen, shouldContinue, options = {}) {
+  const quietMs = Math.max(0, Number(options?.backgroundQuietMs ?? CW_BACKGROUND_ENRICH_QUIET_MS));
+  const pollMs = Math.max(20, Number(options?.backgroundPollMs ?? CW_BACKGROUND_ENRICH_POLL_MS));
+  while (true) {
+    if (typeof shouldContinue === "function" && !shouldContinue()) {
+      return false;
+    }
+    const scrolling = isContinueWatchingCameraActive(screen);
+    const lastInputAt = Number(screen?.lastHomeInputAt || 0);
+    const elapsedMs = lastInputAt > 0 ? Date.now() - lastInputAt : Infinity;
+    if (!scrolling && elapsedMs >= quietMs) {
+      return true;
+    }
+    if (typeof setTimeout !== "function") {
+      return true;
+    }
+    const waitMs = scrolling ? pollMs : Math.max(20, Math.min(pollMs, quietMs - elapsedMs));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+}
+
+function continueWatchingHeroEpisodeKey(hero = {}) {
+  const id = String(hero?.contentId || hero?.id || "").trim();
+  const season = hero?.season == null ? "" : String(Number(hero.season));
+  const episode = hero?.episode == null ? "" : String(Number(hero.episode));
+  return id ? `${id}|${season}|${episode}` : "";
+}
 
 export function createHomeScreenMethods27() {
   const {
@@ -37,146 +87,178 @@ export function createHomeScreenMethods27() {
   return {
     async enrichContinueWatching(items = [], options = {}) {
       const shouldContinue = typeof options?.shouldContinue === "function" ? options.shouldContinue : null;
-      const pendingEnrichmentSaves = [];
-      const [enrichedInProgressItems, nextUpItems] = await Promise.all([
-        mapWithConcurrency(items || [], CW_MAX_ENRICHMENT_CONCURRENCY, async (item) => {
-          // A superseded Home load must not keep enriching or writing cache entries.
-          if (shouldContinue && !shouldContinue()) {
-            return item;
-          }
-          if (isCloudContinueWatchingItem(item)) {
-            return {
-              ...item,
-              title: firstNonEmpty(item.title, item.name, item.contentId),
-              description: firstNonEmpty(item.description),
-              continueWatchingMetaResolved: true
+      const allItems = Array.isArray(items) ? items : [];
+      const headItems = allItems.slice(0, CW_IMMEDIATE_ENRICH_COUNT);
+      const tailItems = allItems.slice(CW_IMMEDIATE_ENRICH_COUNT);
+
+      const enrichSingleItem = async (item, batchSaves) => {
+        // A superseded Home load must not keep enriching or writing cache entries.
+        if (shouldContinue && !shouldContinue()) {
+          return item;
+        }
+        if (isCloudContinueWatchingItem(item)) {
+          return {
+            ...item,
+            title: firstNonEmpty(item.title, item.name, item.contentId),
+            description: firstNonEmpty(item.description),
+            continueWatchingMetaResolved: true
+          };
+        }
+        const cachedItem = applyCachedContinueWatchingEnrichment(item);
+        // An episode id stored as a series content id can only be resolved by
+        // the media server, so check each server series once before trusting
+        // its cached enrichment.
+        const needsServerSeriesIdentity =
+          isSeriesTypeForContinueWatching(cachedItem.contentType || cachedItem.type) &&
+          isServerContentId(cachedItem.contentId) &&
+          cachedItem.serverSeriesIdentityChecked !== true;
+        if (!options?.forceRefreshMetadata && !needsServerSeriesIdentity && !needsContinueWatchingMetadataRefresh([cachedItem])) {
+          return cachedItem;
+        }
+        try {
+          let meta =
+            item.enrichedMeta ||
+            (await this.fetchMetaForContinueWatching(item.contentType || "movie", item.contentId, options?.metaTimeoutMs || 1800, [
+              item.imdbId
+            ]));
+          const resolvedMeta = Boolean(meta);
+          if (!meta) {
+            meta = {
+              id: item.contentId,
+              type: item.contentType || "movie",
+              name: item.title || prettyId(item.contentId)
             };
           }
-          const cachedItem = applyCachedContinueWatchingEnrichment(item);
-          const needsEpisodeRating =
-            isSeriesTypeForContinueWatching(cachedItem.contentType || cachedItem.type) &&
-            !Object.prototype.hasOwnProperty.call(cachedItem, "episodeImdbRating");
-          // An episode id stored as a series content id can only be resolved by
-          // the media server, so check each server series once before trusting
-          // its cached enrichment.
-          const needsServerSeriesIdentity =
-            isSeriesTypeForContinueWatching(cachedItem.contentType || cachedItem.type) &&
-            isServerContentId(cachedItem.contentId) &&
-            cachedItem.serverSeriesIdentityChecked !== true;
-          if (
-            !options?.forceRefreshMetadata &&
-            !needsEpisodeRating &&
-            !needsServerSeriesIdentity &&
-            !needsContinueWatchingMetadataRefresh([cachedItem])
-          ) {
-            return cachedItem;
+          if (meta) {
+            const enrichedMeta = await this.enrichContinueWatchingMetaWithTmdb(meta, item);
+            const contentId = resolveContinueWatchingSeriesContentId(item.contentId, enrichedMeta);
+            const episodeEntry = findEpisodeEntry(enrichedMeta.videos, item.season, item.episode);
+            const runtimeMinutes = parseRuntimeMinutes(
+              episodeEntry?.runtimeMinutes ?? enrichedMeta.episodeRuntime ?? enrichedMeta.runtimeMinutes ?? enrichedMeta.runtime ?? 0
+            );
+            // Episode IMDb ratings are only shown in the Hero; keep inline/cached
+            // addon ratings here and resolve external episode ratings on demand
+            // when a Continue Watching series card is focused for the Hero.
+            const rawInlineEpisodeRating = isSeriesTypeForContinueWatching(item.contentType || item.type)
+              ? Number(episodeEntry?.imdbRating ?? item.episodeImdbRating ?? cachedItem.episodeImdbRating)
+              : NaN;
+            const episodeImdbRating = Number.isFinite(rawInlineEpisodeRating) && rawInlineEpisodeRating > 0 ? rawInlineEpisodeRating : null;
+            const enriched = {
+              ...item,
+              contentId,
+              title: enrichedMeta.name || prettyId(item.contentId),
+              landscapePoster:
+                enrichedMeta.landscapePoster || enrichedMeta.thumbnail || enrichedMeta.backdrop || enrichedMeta.background || null,
+              episodeThumbnail: episodeEntry?.thumbnail || enrichedMeta.episodeThumbnail || item.episodeThumbnail || null,
+              poster: enrichedMeta.poster || enrichedMeta.thumbnail || enrichedMeta.background || enrichedMeta.backdrop || null,
+              background: enrichedMeta.background || enrichedMeta.backdrop || enrichedMeta.thumbnail || enrichedMeta.poster || null,
+              backdrop: enrichedMeta.backdrop || enrichedMeta.background || null,
+              thumbnail: enrichedMeta.thumbnail || enrichedMeta.poster || null,
+              logo: enrichedMeta.logo || null,
+              description: enrichedMeta.description || "",
+              releaseInfo: enrichedMeta.releaseInfo || "",
+              imdbRating: resolveImdbRating(enrichedMeta),
+              episodeImdbRating,
+              genres: Array.isArray(enrichedMeta.genres) ? enrichedMeta.genres : [],
+              runtimeMinutes,
+              durationMs:
+                Number(item.durationMs || 0) > 0
+                  ? Number(item.durationMs || 0)
+                  : runtimeMinutes > 0
+                    ? Math.round(runtimeMinutes * 60000)
+                    : 0,
+              ageRating: firstNonEmpty(enrichedMeta.ageRating, enrichedMeta.age_rating),
+              status: firstNonEmpty(enrichedMeta.status),
+              language: firstNonEmpty(enrichedMeta.language),
+              country: firstNonEmpty(enrichedMeta.country),
+              episodeTitle: firstNonEmpty(enrichedMeta.episodeTitle, episodeEntry?.title, item.episodeTitle, item.subtitle),
+              episodeDescription: firstNonEmpty(
+                enrichedMeta.episodeDescription,
+                episodeEntry?.overview,
+                item.episodeDescription,
+                item.episode_description
+              ),
+              continueWatchingMetaResolved: true,
+              serverSeriesIdentityChecked:
+                resolvedMeta && isServerContentId(item.contentId) ? true : cachedItem.serverSeriesIdentityChecked === true
+            };
+            batchSaves.push(enriched);
+            return enriched;
           }
-          try {
-            let meta =
-              item.enrichedMeta ||
-              (await this.fetchMetaForContinueWatching(item.contentType || "movie", item.contentId, options?.metaTimeoutMs || 1800, [
-                item.imdbId
-              ]));
-            const resolvedMeta = Boolean(meta);
-            if (!meta) {
-              meta = {
-                id: item.contentId,
-                type: item.contentType || "movie",
-                name: item.title || prettyId(item.contentId)
-              };
-            }
-            if (meta) {
-              const enrichedMeta = await this.enrichContinueWatchingMetaWithTmdb(meta, item);
-              const contentId = resolveContinueWatchingSeriesContentId(item.contentId, enrichedMeta);
-              const episodeEntry = findEpisodeEntry(enrichedMeta.videos, item.season, item.episode);
-              const runtimeMinutes = parseRuntimeMinutes(
-                episodeEntry?.runtimeMinutes ?? enrichedMeta.episodeRuntime ?? enrichedMeta.runtimeMinutes ?? enrichedMeta.runtime ?? 0
-              );
-              const episodeImdbRating = isSeriesTypeForContinueWatching(item.contentType || item.type)
-                ? await resolveContinueWatchingEpisodeRating(item, episodeEntry?.imdbRating ?? item.episodeImdbRating, enrichedMeta.videos)
-                : null;
-              const enriched = {
-                ...item,
-                contentId,
-                title: enrichedMeta.name || prettyId(item.contentId),
-                landscapePoster:
-                  enrichedMeta.landscapePoster || enrichedMeta.thumbnail || enrichedMeta.backdrop || enrichedMeta.background || null,
-                episodeThumbnail: episodeEntry?.thumbnail || enrichedMeta.episodeThumbnail || item.episodeThumbnail || null,
-                poster: enrichedMeta.poster || enrichedMeta.thumbnail || enrichedMeta.background || enrichedMeta.backdrop || null,
-                background: enrichedMeta.background || enrichedMeta.backdrop || enrichedMeta.thumbnail || enrichedMeta.poster || null,
-                backdrop: enrichedMeta.backdrop || enrichedMeta.background || null,
-                thumbnail: enrichedMeta.thumbnail || enrichedMeta.poster || null,
-                logo: enrichedMeta.logo || null,
-                description: enrichedMeta.description || "",
-                releaseInfo: enrichedMeta.releaseInfo || "",
-                imdbRating: resolveImdbRating(enrichedMeta),
-                episodeImdbRating,
-                genres: Array.isArray(enrichedMeta.genres) ? enrichedMeta.genres : [],
-                runtimeMinutes,
-                durationMs:
-                  Number(item.durationMs || 0) > 0
-                    ? Number(item.durationMs || 0)
-                    : runtimeMinutes > 0
-                      ? Math.round(runtimeMinutes * 60000)
-                      : 0,
-                ageRating: firstNonEmpty(enrichedMeta.ageRating, enrichedMeta.age_rating),
-                status: firstNonEmpty(enrichedMeta.status),
-                language: firstNonEmpty(enrichedMeta.language),
-                country: firstNonEmpty(enrichedMeta.country),
-                episodeTitle: firstNonEmpty(enrichedMeta.episodeTitle, episodeEntry?.title, item.episodeTitle, item.subtitle),
-                episodeDescription: firstNonEmpty(
-                  enrichedMeta.episodeDescription,
-                  episodeEntry?.overview,
-                  item.episodeDescription,
-                  item.episode_description
-                ),
-                continueWatchingMetaResolved: true,
-                serverSeriesIdentityChecked:
-                  resolvedMeta && isServerContentId(item.contentId) ? true : cachedItem.serverSeriesIdentityChecked === true
-              };
-              pendingEnrichmentSaves.push(enriched);
-              return enriched;
-            }
-          } catch (error) {
-            console.warn("Continue watching enrichment failed", error);
+        } catch (error) {
+          console.warn("Continue watching enrichment failed", error);
+        }
+        return {
+          ...cachedItem,
+          title: firstNonEmpty(cachedItem.title, cachedItem.name),
+          landscapePoster: cachedItem.landscapePoster || cachedItem.thumbnail || cachedItem.backdrop || cachedItem.background || null,
+          episodeThumbnail: cachedItem.episodeThumbnail || null,
+          poster: cachedItem.poster || cachedItem.thumbnail || null,
+          background: cachedItem.background || cachedItem.backdrop || cachedItem.poster || null,
+          backdrop: cachedItem.backdrop || cachedItem.background || null,
+          thumbnail: cachedItem.thumbnail || cachedItem.poster || null,
+          logo: cachedItem.logo || null,
+          description: cachedItem.description || "",
+          releaseInfo: cachedItem.releaseInfo || "",
+          genres: Array.isArray(cachedItem.genres) ? cachedItem.genres : [],
+          runtimeMinutes: Number(cachedItem.runtimeMinutes ?? cachedItem.runtime ?? 0) || 0,
+          ageRating: firstNonEmpty(cachedItem.ageRating, cachedItem.age_rating),
+          status: firstNonEmpty(cachedItem.status),
+          language: firstNonEmpty(cachedItem.language),
+          country: firstNonEmpty(cachedItem.country),
+          episodeTitle: firstNonEmpty(cachedItem.episodeTitle, cachedItem.subtitle)
+        };
+      };
+
+      const enrichInProgressList = async () => {
+        const headSaves = [];
+        const enrichedHead = await mapWithConcurrency(headItems, CW_MAX_ENRICHMENT_CONCURRENCY, (item) =>
+          enrichSingleItem(item, headSaves)
+        );
+        if (!tailItems.length) {
+          if (headSaves.length && (!shouldContinue || shouldContinue())) {
+            saveContinueWatchingEnrichments(headSaves);
           }
-          return {
-            ...cachedItem,
-            title: firstNonEmpty(cachedItem.title, cachedItem.name),
-            landscapePoster: cachedItem.landscapePoster || cachedItem.thumbnail || cachedItem.backdrop || cachedItem.background || null,
-            episodeThumbnail: cachedItem.episodeThumbnail || null,
-            poster: cachedItem.poster || cachedItem.thumbnail || null,
-            background: cachedItem.background || cachedItem.backdrop || cachedItem.poster || null,
-            backdrop: cachedItem.backdrop || cachedItem.background || null,
-            thumbnail: cachedItem.thumbnail || cachedItem.poster || null,
-            logo: cachedItem.logo || null,
-            description: cachedItem.description || "",
-            releaseInfo: cachedItem.releaseInfo || "",
-            genres: Array.isArray(cachedItem.genres) ? cachedItem.genres : [],
-            runtimeMinutes: Number(cachedItem.runtimeMinutes ?? cachedItem.runtime ?? 0) || 0,
-            ageRating: firstNonEmpty(cachedItem.ageRating, cachedItem.age_rating),
-            status: firstNonEmpty(cachedItem.status),
-            language: firstNonEmpty(cachedItem.language),
-            country: firstNonEmpty(cachedItem.country),
-            episodeTitle: firstNonEmpty(cachedItem.episodeTitle, cachedItem.subtitle)
-          };
-        }),
+          return enrichedHead;
+        }
+        if (headSaves.length && (!shouldContinue || shouldContinue())) {
+          saveContinueWatchingEnrichments(headSaves);
+        }
+        const enrichedAll = [...enrichedHead];
+        const tailSaves = [];
+        for (let offset = 0; offset < tailItems.length; offset += CW_BACKGROUND_ENRICH_CHUNK_SIZE) {
+          const isQuiet = await waitForContinueWatchingBackgroundQuiet(this, shouldContinue, options);
+          if (!isQuiet) {
+            enrichedAll.push(...tailItems.slice(offset));
+            break;
+          }
+          const chunk = tailItems.slice(offset, offset + CW_BACKGROUND_ENRICH_CHUNK_SIZE);
+          const enrichedChunk = await mapWithConcurrency(chunk, CW_MAX_ENRICHMENT_CONCURRENCY, (item) => enrichSingleItem(item, tailSaves));
+          enrichedAll.push(...enrichedChunk);
+        }
+        if (tailSaves.length && (!shouldContinue || shouldContinue())) {
+          saveContinueWatchingEnrichments(tailSaves);
+        }
+        return enrichedAll;
+      };
+
+      const [enrichedInProgressItems, nextUpItems] = await Promise.all([
+        enrichInProgressList(),
         (async () => {
           if (shouldContinue && !shouldContinue()) {
             return [];
           }
           return this.buildNextUpItems({
             allProgress: options?.allProgress || [],
-            inProgressItems: items || [],
+            inProgressItems: allItems,
             nextUpProgressCandidates: options?.nextUpProgressCandidates || [],
-            watchedItems: options?.watchedItems || []
+            watchedItems: options?.watchedItems || [],
+            shouldContinue,
+            backgroundQuietMs: options?.backgroundQuietMs,
+            backgroundPollMs: options?.backgroundPollMs
           });
         })()
       ]);
-
-      if (pendingEnrichmentSaves.length && (!shouldContinue || shouldContinue())) {
-        saveContinueWatchingEnrichments(pendingEnrichmentSaves);
-      }
 
       const inProgressItems = dedupeContinueWatchingInProgress(enrichedInProgressItems);
       const inProgressSeriesIds = new Set(
@@ -192,6 +274,86 @@ export function createHomeScreenMethods27() {
       ];
 
       return sortContinueWatchingItemsForDisplay(combinedItems, this.layoutPrefs?.continueWatchingSortMode).slice(0, CW_MAX_VISIBLE_ITEMS);
+    },
+    ensureContinueWatchingHeroEpisodeRating(hero = this.heroItem) {
+      if (!hero || hero.heroSource !== "continueWatching") {
+        return Promise.resolve(null);
+      }
+      const itemType = hero.contentType || hero.type || hero.apiType;
+      if (!isSeriesTypeForContinueWatching(itemType)) {
+        return Promise.resolve(null);
+      }
+      const season = hero.season == null ? null : Number(hero.season);
+      const episode = hero.episode == null ? null : Number(hero.episode);
+      if (season == null || !Number.isInteger(season) || season < 0 || !Number.isInteger(episode) || episode <= 0) {
+        return Promise.resolve(null);
+      }
+      const existingRating = Number(hero.episodeImdbRating);
+      if (Number.isFinite(existingRating) && existingRating > 0) {
+        return Promise.resolve(existingRating);
+      }
+      const key = continueWatchingHeroEpisodeKey(hero);
+      if (!key || typeof resolveContinueWatchingEpisodeRating !== "function") {
+        return Promise.resolve(null);
+      }
+      const loadToken = this.homeLoadToken;
+      if (!Object.prototype.hasOwnProperty.call(this, "_cwHeroEpisodeRatingResolved") || !this._cwHeroEpisodeRatingResolved) {
+        this._cwHeroEpisodeRatingResolved = new Map();
+      }
+      if (!Object.prototype.hasOwnProperty.call(this, "_cwHeroEpisodeRatingInFlight") || !this._cwHeroEpisodeRatingInFlight) {
+        this._cwHeroEpisodeRatingInFlight = new Map();
+      }
+      const cacheKey = `${loadToken ?? ""}|${key}`;
+      if (this._cwHeroEpisodeRatingResolved.has(cacheKey)) {
+        return Promise.resolve(this._cwHeroEpisodeRatingResolved.get(cacheKey));
+      }
+      if (this._cwHeroEpisodeRatingInFlight.has(cacheKey)) {
+        return this._cwHeroEpisodeRatingInFlight.get(cacheKey);
+      }
+      const lookupPromise = Promise.resolve()
+        .then(() => resolveContinueWatchingEpisodeRating(hero, hero.episodeImdbRating ?? null, []))
+        .then((rating) => {
+          const numeric = Number(rating);
+          const resolvedRating = Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+          this._cwHeroEpisodeRatingResolved.set(cacheKey, resolvedRating);
+          if (this._cwHeroEpisodeRatingResolved.size > 64) {
+            const oldestKey = this._cwHeroEpisodeRatingResolved.keys().next().value;
+            this._cwHeroEpisodeRatingResolved.delete(oldestKey);
+          }
+          if (resolvedRating == null) {
+            return null;
+          }
+          const isStillHome = typeof Router?.getCurrent !== "function" || Router.getCurrent() === "home";
+          if (!isStillHome || this.homeLoadToken !== loadToken) {
+            return resolvedRating;
+          }
+          if (Array.isArray(this.continueWatchingDisplay)) {
+            let updatedEntry = null;
+            this.continueWatchingDisplay = this.continueWatchingDisplay.map((entry) => {
+              if (continueWatchingHeroEpisodeKey(entry) !== key) {
+                return entry;
+              }
+              updatedEntry = { ...entry, episodeImdbRating: resolvedRating };
+              return updatedEntry;
+            });
+            if (updatedEntry && typeof saveContinueWatchingEnrichments === "function") {
+              saveContinueWatchingEnrichments([updatedEntry]);
+            }
+          }
+          if (continueWatchingHeroEpisodeKey(this.heroItem) === key && Number(this.heroItem?.episodeImdbRating) !== resolvedRating) {
+            this.heroItem = { ...this.heroItem, episodeImdbRating: resolvedRating };
+            this.applyHeroToDom?.();
+          }
+          return resolvedRating;
+        })
+        .catch(() => null)
+        .finally(() => {
+          if (this._cwHeroEpisodeRatingInFlight.get(cacheKey) === lookupPromise) {
+            this._cwHeroEpisodeRatingInFlight.delete(cacheKey);
+          }
+        });
+      this._cwHeroEpisodeRatingInFlight.set(cacheKey, lookupPromise);
+      return lookupPromise;
     },
     pickHeroItem(rows) {
       for (const row of rows) {
@@ -250,7 +412,8 @@ export function createHomeScreenMethods27() {
           TmdbMetadataService.fetchEnrichment({
             tmdbId,
             contentType: hero.type,
-            language: settings.language
+            language: settings.language,
+            includeCredits: false
           }),
           2400,
           null

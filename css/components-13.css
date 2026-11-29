@@ -99,6 +99,7 @@
 
 .home-track {
   --home-track-gap: 20px;
+  position: relative;
   display: flex;
   gap: var(--home-track-gap);
   overflow-x: auto;

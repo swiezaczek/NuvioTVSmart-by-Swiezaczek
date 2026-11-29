@@ -14,6 +14,8 @@ export function createFolderDetailScreenMethods01() {
     escapeHtml,
     normalizeCollectionFolderItem,
     buildWatchedTitleIdSet,
+    isTitleItemWatched,
+    renderTitleWatchedBadge,
     renderLoadingIndicator,
     FOLDER_SOURCE_RENDER_BATCH_MS,
     buildFolderHeroSeed,
@@ -54,6 +56,7 @@ export function createFolderDetailScreenMethods01() {
       }, FOLDER_SOURCE_RENDER_BATCH_MS);
     },
     captureRouteState() {
+      HomeScreen.flushDeferredNativeFocus?.call(this);
       const shell = this.container?.querySelector(".seeall-shell");
       const active =
         document.activeElement instanceof HTMLElement && this.container?.contains(document.activeElement) ? document.activeElement : null;
@@ -142,6 +145,74 @@ export function createFolderDetailScreenMethods01() {
         .catch(() => watchedItems);
       this.watchedTitleIds = buildWatchedTitleIdSet(projectedItems);
     },
+    syncWatchedBadgesInDom() {
+      if (
+        !this.container ||
+        typeof this.container.querySelectorAll !== "function" ||
+        typeof isTitleItemWatched !== "function" ||
+        typeof renderTitleWatchedBadge !== "function"
+      ) {
+        return false;
+      }
+      const cards = Array.from(this.container.querySelectorAll(".home-content-card:not(.home-poster-card-loading), .seeall-card"));
+      if (!cards.length) {
+        return false;
+      }
+      const itemsByKey = new Map();
+      const itemsById = new Map();
+      (this.tabs || []).forEach((tab) => {
+        (Array.isArray(tab?.items) ? tab.items : []).forEach((item) => {
+          const id = String(item?.id || "").trim();
+          if (!id) {
+            return;
+          }
+          const type = String(item?.type || item?.catalogType || "").trim();
+          if (type && !itemsByKey.has(`${type}:${id}`)) {
+            itemsByKey.set(`${type}:${id}`, item);
+          }
+          if (!itemsById.has(id)) {
+            itemsById.set(id, item);
+          }
+        });
+      });
+      let changed = false;
+      cards.forEach((card) => {
+        const itemId = String(card?.dataset?.itemId || "").trim();
+        if (!itemId) {
+          return;
+        }
+        const itemType = String(card?.dataset?.itemType || card?.dataset?.catalogType || "").trim();
+        const item = itemsByKey.get(`${itemType}:${itemId}`) || itemsById.get(itemId) || { id: itemId, type: itemType };
+        const wrap = card.querySelector?.(".home-poster-frame, .seeall-card-poster-wrap") || null;
+        if (!wrap) {
+          return;
+        }
+        const badge = wrap.querySelector?.(".title-watched-badge") || null;
+        const watched = isTitleItemWatched(item, this.watchedTitleIds);
+        if (watched && !badge) {
+          const brandAnchor = wrap.querySelector?.(".home-poster-expanded-brand") || null;
+          if (brandAnchor && typeof brandAnchor.insertAdjacentHTML === "function") {
+            brandAnchor.insertAdjacentHTML("beforebegin", renderTitleWatchedBadge());
+          } else if (typeof wrap.insertAdjacentHTML === "function") {
+            wrap.insertAdjacentHTML("beforeend", renderTitleWatchedBadge());
+          }
+          changed = true;
+        } else if (!watched && badge) {
+          if (typeof badge.remove === "function") {
+            badge.remove();
+          } else if (typeof wrap.removeChild === "function") {
+            wrap.removeChild(badge);
+          }
+          changed = true;
+        }
+      });
+      if (changed) {
+        this.renderedMarkup = "";
+        this.renderedRowMarkups = null;
+        this.rowMarkupCache = null;
+      }
+      return true;
+    },
     async mount(params = {}, navigationContext = {}) {
       this.container = document.getElementById("folderDetail");
       this.cancelScheduledRender();
@@ -165,6 +236,9 @@ export function createFolderDetailScreenMethods01() {
       this._trackPaginationInFlight = new Set();
       this._trackPaginationFailed = new Set();
       this._folderNavRowCache = null;
+      this.renderedMarkup = "";
+      this.renderedRowMarkups = null;
+      this.rowMarkupCache = null;
       this.folderLoadToken = (this.folderLoadToken || 0) + 1;
       const folderLoadToken = this.folderLoadToken;
       const preferredHomeLayout = String(this.layoutPrefs?.homeLayout || "classic").toLowerCase();
@@ -174,7 +248,8 @@ export function createFolderDetailScreenMethods01() {
       this.heroItem = null;
 
       if (!this.collection || !this.folder) {
-        this.container.innerHTML = `<div class="seeall-shell"><div class="seeall-empty">${escapeHtml(I18n.t("folder_detail_not_found", {}, { fallback: "Folder not found" }))}</div></div>`;
+        const notFoundLabel = I18n?.t?.("folder_detail_not_found", {}, { fallback: "Folder not found" }) || "Folder not found";
+        this.container.innerHTML = `<div class="seeall-shell"><div class="seeall-empty">${escapeHtml(notFoundLabel)}</div></div>`;
         return;
       }
 
@@ -274,13 +349,17 @@ export function createFolderDetailScreenMethods01() {
           }
         });
         this.sourceTabs = this.tabs.filter((tab) => !tab.isAllTab);
-        this.rebuildAllTab();
+        if (!this.useHomeFollowLayout) {
+          this.rebuildAllTab();
+        }
         this.render();
         await Promise.all(tabsToLoad.map((index) => this.loadTab(index, { background: true, loadToken: folderLoadToken })));
         if (folderLoadToken === this.folderLoadToken && Router.getCurrent() === "folderDetail") {
           await this.refreshWatchedTitleIds(null, watchedItems);
           if (tabsToLoad.length) {
-            this.render();
+            if (this.folderDetailRenderTimer || !this.syncWatchedBadgesInDom()) {
+              this.render();
+            }
           }
         }
       })().catch((error) => {
@@ -301,7 +380,7 @@ export function createFolderDetailScreenMethods01() {
             </header>
             <div class="seeall-loading">
               ${renderLoadingIndicator()}
-              <span>${escapeHtml(I18n.t("common.loading", {}, { fallback: "Loading..." }))}</span>
+              <span>${escapeHtml(I18n?.t?.("common.loading", {}, { fallback: "Loading..." }) || "Loading...")}</span>
             </div>
           </div>
         `;

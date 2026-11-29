@@ -1,7 +1,231 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createFramePaceMonitor, TV_FRAME_PACE_POLICY } from "./tvAdaptiveTier.js";
+import vm from "node:vm";
+import {
+  clearMeasuredTvTier,
+  createFramePaceMonitor,
+  readForcedTvTier,
+  readMeasuredTvTier,
+  storeMeasuredTvTier,
+  TV_FRAME_PACE_POLICY
+} from "./tvAdaptiveTier.js";
+import { isLowMemoryDevice } from "./tvPerformancePolicy.js";
+
+function memoryStorage(initial = {}) {
+  const values = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));
+  return {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key)
+  };
+}
+
+function loadTvRuntimeModule({
+  webos = false,
+  tizenVersion = "9.0",
+  chromium = 120,
+  memory = 2,
+  storage = memoryStorage(),
+  appVersion = "1.5.0"
+} = {}) {
+  const source = readFileSync(new URL("./tvRuntimePerformance.js", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace(/^export /gm, "");
+  return vm.runInNewContext(
+    `${source}\n;({ getTvRuntimePerformanceProfile, isModernTizenExemptFromAutoDemotion, resetTvRuntimePerformanceProfile })`,
+    {
+      __NUVIO_APP_VERSION__: appVersion,
+      Platform: {
+        isWebOS: () => webos,
+        isTizen: () => !webos,
+        getName: () => (webos ? "webos" : "tizen")
+      },
+      TizenCapabilities: { get: () => ({ tizenVersion, chromiumMajorVersion: chromium }) },
+      navigator: { userAgent: `Mozilla/5.0 Chrome/${chromium}.0.0.0 Safari/537.36` },
+      isLowMemoryDevice,
+      readMeasuredTvTier: (version) => readMeasuredTvTier(version, storage),
+      readForcedTvTier: () => readForcedTvTier(storage),
+      getDeviceMemoryGb: () => memory
+    }
+  );
+}
+
+function extractWatchTvFramePaceSource() {
+  const appSource = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const start = appSource.indexOf("function watchTvFramePace()");
+  assert.ok(start >= 0, "watchTvFramePace() should exist in js/app.js");
+  const end = appSource.indexOf("\nfunction scheduleAfterFirstHomePaint", start);
+  assert.ok(
+    end > start,
+    "watchTvFramePace() block should terminate before scheduleAfterFirstHomePaint"
+  );
+  return appSource.slice(start, end);
+}
+
+function createWatchTvFramePaceHarness({
+  webos = false,
+  tizenVersion = "9.0",
+  chromium = 120,
+  memory = 2,
+  storage = memoryStorage(),
+  appVersion = "1.5.0",
+  currentScreen = null
+} = {}) {
+  let timeMs = 30000;
+  let currentRoute = "home";
+  let activeScreen = currentScreen;
+  let modalOpen = false;
+  let sidebarFocused = false;
+  let activeElementInSidebar = false;
+  let trailerIframeActive = false;
+  let trailerVideoPlaying = false;
+  let applyPerformanceModeCalls = 0;
+  let documentQuerySelectorCalls = 0;
+  let documentQuerySelectorAllCalls = 0;
+  const rafQueue = [];
+  const listeners = new Set();
+  const warnings = [];
+  const runtime = loadTvRuntimeModule({
+    webos,
+    tizenVersion,
+    chromium,
+    memory,
+    storage,
+    appVersion
+  });
+
+  const documentMock = {
+    hidden: false,
+    body: {
+      classList: {
+        contains: (cls) => cls === "nuvio-modal-open" && modalOpen
+      }
+    },
+    get activeElement() {
+      return activeElementInSidebar
+        ? { closest: (sel) => (sel.includes("sidebar") ? {} : null) }
+        : { closest: () => null };
+    },
+    querySelector: (sel) => {
+      documentQuerySelectorCalls += 1;
+      if (sel.includes("home-inline-trailer-frame")) {
+        return trailerIframeActive ? {} : null;
+      }
+      if (sel.includes("sidebar")) {
+        return sidebarFocused ? {} : null;
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      documentQuerySelectorAllCalls += 1;
+      if (sel.includes("video")) {
+        return trailerVideoPlaying ? [{ paused: false, ended: false }] : [];
+      }
+      return [];
+    },
+    addEventListener: (type, fn) => {
+      if (type === "keydown") listeners.add(fn);
+    },
+    removeEventListener: (type, fn) => {
+      if (type === "keydown") listeners.delete(fn);
+    }
+  };
+
+  const sandbox = {
+    APP_VERSION: appVersion,
+    Router: {
+      getCurrent: () => currentRoute,
+      getCurrentScreen: () => activeScreen
+    },
+    document: documentMock,
+    console: { warn: (msg) => warnings.push(msg) },
+    performance: { now: () => timeMs },
+    requestAnimationFrame: (cb) => rafQueue.push(cb),
+    getTvRuntimePerformanceProfile: runtime.getTvRuntimePerformanceProfile,
+    isModernTizenExemptFromAutoDemotion: runtime.isModernTizenExemptFromAutoDemotion,
+    resetTvRuntimePerformanceProfile: runtime.resetTvRuntimePerformanceProfile,
+    clearMeasuredTvTier: () => clearMeasuredTvTier(storage),
+    readForcedTvTier: () => readForcedTvTier(storage),
+    storeMeasuredTvTier: (payload) => storeMeasuredTvTier(payload, storage),
+    TV_FRAME_PACE_POLICY,
+    createFramePaceMonitor: (opts) =>
+      createFramePaceMonitor({
+        ...opts,
+        now: () => timeMs,
+        requestFrame: (cb) => rafQueue.push(cb)
+      }),
+    applyPerformanceMode: () => {
+      applyPerformanceModeCalls += 1;
+    }
+  };
+  sandbox.globalThis = sandbox;
+
+  const fnSource = extractWatchTvFramePaceSource();
+  vm.runInNewContext(`${fnSource}\nwatchTvFramePace();`, sandbox);
+
+  const dispatchKey = (event = { keyCode: 40, key: "ArrowDown" }) => {
+    for (const listener of Array.from(listeners)) {
+      listener(event);
+    }
+  };
+
+  const driveSlowWindowKey = (keyGapMs = 700, frameStepMs = 120) => {
+    timeMs += keyGapMs;
+    dispatchKey({ keyCode: 40, key: "ArrowDown" });
+    assert.equal(rafQueue.length, 1, "expected directional Home key to open a sample window");
+    // Frame 1 anchors rAF cadence; frames 2..4 accumulate > 200ms lostMs while staying <= 250ms/frame.
+    timeMs += 20;
+    rafQueue.shift()(timeMs);
+    while (rafQueue.length) {
+      timeMs += frameStepMs;
+      rafQueue.shift()(timeMs);
+    }
+  };
+
+  return {
+    sandbox,
+    runtime,
+    storage,
+    rafQueue,
+    listeners,
+    warnings,
+    getTime: () => timeMs,
+    advanceTime: (ms) => {
+      timeMs += ms;
+    },
+    setRoute: (route) => {
+      currentRoute = route;
+    },
+    setCurrentScreen: (screen) => {
+      activeScreen = screen;
+    },
+    setModalOpen: (value) => {
+      modalOpen = value;
+    },
+    setSidebarFocused: (value, viaActiveElement = false) => {
+      sidebarFocused = value && !viaActiveElement;
+      activeElementInSidebar = value && viaActiveElement;
+    },
+    setTrailerIframeActive: (value) => {
+      trailerIframeActive = value;
+    },
+    setTrailerVideoPlaying: (value) => {
+      trailerVideoPlaying = value;
+    },
+    getApplyPerformanceModeCalls: () => applyPerformanceModeCalls,
+    getDocumentQueryCounts: () => ({
+      querySelector: documentQuerySelectorCalls,
+      querySelectorAll: documentQuerySelectorAllCalls
+    }),
+    resetDocumentQueryCounts: () => {
+      documentQuerySelectorCalls = 0;
+      documentQuerySelectorAllCalls = 0;
+    },
+    dispatchKey,
+    driveSlowWindowKey
+  };
+}
 
 test("createFramePaceMonitor skips key samples and in-flight slow frames when shouldSample returns false", () => {
   let timeMs = 30000;
@@ -62,31 +286,92 @@ test("createFramePaceMonitor skips key samples and in-flight slow frames when sh
   assert.equal(slowCalls, 1, "demotes only after 3 valid non-player slow samples");
 });
 
-test("watchTvFramePace in js/app.js guards non-home routes, suppresses fast-scroll repeats/bursts, and detaches keydown listener on demotion", () => {
-  const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(source, /const shouldSampleHomeRoute = \(\) => Router\.getCurrent\(\) === "home"/);
-  assert.match(
-    source,
-    /const shouldSampleFramePace = \(\) => shouldSampleHomeRoute\(\) && nowMs\(\) >= burstSuppressUntil/
+test("createFramePaceMonitor anchors frame 1 to first rAF, discards single-frame outliers, and expires stale samples", () => {
+  let timeMs = 30000;
+  const rafQueue = [];
+  let slowCalls = 0;
+
+  const monitor = createFramePaceMonitor({
+    now: () => timeMs,
+    requestFrame: (cb) => rafQueue.push(cb),
+    onSlow: () => {
+      slowCalls += 1;
+    },
+    policy: {
+      ...TV_FRAME_PACE_POLICY,
+      warmupMs: 20000,
+      windowMs: 300,
+      lateFrameMs: 25,
+      maxFrameIntervalMs: 250,
+      sampleMaxAgeMs: 30000,
+      slowLostMs: 60,
+      sampleKeys: 2,
+      consecutiveSlowWindows: 2
+    }
+  });
+
+  timeMs += 25000;
+
+  // Slow synchronous keydown + initial VSync wait (90ms before first rAF), then smooth 16.7ms frames -> lostMs === 0.
+  monitor.noteKey();
+  timeMs += 90;
+  rafQueue.shift()(timeMs);
+  while (rafQueue.length) {
+    timeMs += 16.7;
+    rafQueue.shift()(timeMs);
+  }
+  assert.equal(monitor.samples.length, 1);
+  assert.equal(monitor.samples[0], 0, "frame-1 VSync wait does not fabricate lostMs");
+
+  // Single-frame outlier (> 250ms) aborts and discards the sample completely.
+  monitor.noteKey();
+  timeMs += 20;
+  rafQueue.shift()(timeMs);
+  timeMs += 280;
+  rafQueue.shift()(timeMs);
+  assert.equal(rafQueue.length, 0);
+  assert.equal(monitor.samples.length, 1, "outlier > maxFrameIntervalMs is discarded");
+
+  // Idle gap > sampleMaxAgeMs (30000ms) drops stale queued sample.
+  timeMs += 35000;
+  monitor.noteKey();
+  timeMs += 20;
+  rafQueue.shift()(timeMs);
+  timeMs += 150;
+  rafQueue.shift()(timeMs);
+  timeMs += 150;
+  rafQueue.shift()(timeMs);
+  assert.equal(monitor.samples.length, 1, "stale sample older than sampleMaxAgeMs was expired");
+  assert.equal(monitor.getStats().windowsCompleted, 0);
+
+  // Finish window 1 (slow) -> streak = 1, then idle > 30s -> streak resets before window 2.
+  monitor.noteKey();
+  timeMs += 20;
+  rafQueue.shift()(timeMs);
+  timeMs += 150;
+  rafQueue.shift()(timeMs);
+  timeMs += 150;
+  rafQueue.shift()(timeMs);
+  assert.equal(monitor.getStats().windowsCompleted, 1);
+  assert.equal(monitor.getStats().slowWindowStreak, 1);
+
+  timeMs += 35000;
+  for (let i = 0; i < 2; i += 1) {
+    monitor.noteKey();
+    timeMs += 20;
+    rafQueue.shift()(timeMs);
+    timeMs += 150;
+    rafQueue.shift()(timeMs);
+    timeMs += 150;
+    rafQueue.shift()(timeMs);
+  }
+  assert.equal(monitor.getStats().windowsCompleted, 2);
+  assert.equal(
+    monitor.getStats().slowWindowStreak,
+    1,
+    "long idle gap resets slowWindowStreak instead of chaining non-consecutive windows"
   );
-  assert.match(source, /shouldSample:\s*shouldSampleFramePace/);
-  assert.match(source, /if \(!shouldSampleHomeRoute\(\)\) \{\s*return;\s*\}/);
-  assert.match(source, /Boolean\(event\?\.repeat\)/);
-  assert.match(source, /FAST_BURST_KEY_GAP_MS/);
-  const burstGapMatch = source.match(/const FAST_BURST_KEY_GAP_MS = (\d+)/);
-  assert.ok(burstGapMatch, "FAST_BURST_KEY_GAP_MS constant should exist");
-  assert.ok(
-    Number(burstGapMatch[1]) >= TV_FRAME_PACE_POLICY.windowMs,
-    "FAST_BURST_KEY_GAP_MS must cover the full 350ms frame-pace sample window"
-  );
-  assert.match(
-    source,
-    /const isModernTizen = profile\.platform === "tizen" && !profile\.isLegacyTvRuntime/
-  );
-  assert.match(source, /slowLostMs:\s*isModernTizen \? 90 : TV_FRAME_PACE_POLICY\.slowLostMs/);
-  assert.match(source, /consecutiveSlowWindows:\s*2/);
-  assert.match(source, /burstSuppressUntil = now \+ FAST_BURST_SUPPRESS_MS/);
-  assert.match(source, /removeEventListener\("keydown",\s*onKeyDown,\s*true\)/);
+  assert.equal(slowCalls, 0);
 });
 
 test("createFramePaceMonitor consecutiveSlowWindows hysteresis resets on a smooth window and fires after two consecutive slow windows", () => {
@@ -126,25 +411,335 @@ test("createFramePaceMonitor consecutiveSlowWindows hysteresis resets on a smoot
   };
 
   timeMs += 25000;
-  // Window 1 slow -> streak = 1, not demoted yet.
   runWindow(true);
   assert.equal(slowCalls.length, 0);
   assert.equal(monitor.getStats().windowsCompleted, 1);
   assert.equal(monitor.getStats().slowWindowStreak, 1);
 
-  // Window 2 smooth -> streak resets to 0.
   runWindow(false);
   assert.equal(slowCalls.length, 0);
   assert.equal(monitor.getStats().windowsCompleted, 2);
   assert.equal(monitor.getStats().slowWindowStreak, 0);
 
-  // Window 3 slow -> streak = 1 again, still not demoted.
   runWindow(true);
   assert.equal(slowCalls.length, 0);
   assert.equal(monitor.getStats().slowWindowStreak, 1);
 
-  // Window 4 slow -> second consecutive slow window demotes.
   runWindow(true);
   assert.equal(slowCalls.length, 1);
   assert.equal(monitor.getStats().slowWindowStreak, 2);
+});
+
+test("clearMeasuredTvTier removes stored nuvio.tvMeasuredTier and tolerates broken storage", () => {
+  const storage = memoryStorage();
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 136 }, storage);
+  assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
+  clearMeasuredTvTier(storage);
+  assert.equal(readMeasuredTvTier("1.5.0", storage), null);
+  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
+
+  clearMeasuredTvTier({
+    removeItem() {
+      throw new Error("storage blocked");
+    }
+  });
+});
+
+test("modern Samsung Tizen (Tizen 9.0 / M120 / 2GB) clears stale latch, never enters constrained, and records 100 slow windows in telemetry-only mode", () => {
+  const storage = memoryStorage();
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 136.5 }, storage);
+
+  const harness = createWatchTvFramePaceHarness({
+    webos: false,
+    tizenVersion: "9.0",
+    chromium: 120,
+    memory: 2,
+    storage
+  });
+
+  const profile = harness.runtime.getTvRuntimePerformanceProfile();
+  assert.equal(profile.isPerformanceConstrained, false);
+  assert.equal(profile.isMeasuredSlow, false);
+  assert.equal(harness.runtime.isModernTizenExemptFromAutoDemotion(profile), true);
+  assert.equal(
+    storage.getItem("nuvio.tvMeasuredTier"),
+    null,
+    "stale nuvio.tvMeasuredTier latch is proactively cleared on startup"
+  );
+
+  // Move past 20s warmup and fire 100 consecutive slow windows (>200ms lost per key).
+  harness.advanceTime(25000);
+  for (let windowIdx = 0; windowIdx < 100; windowIdx += 1) {
+    for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+      harness.driveSlowWindowKey(700, 120);
+    }
+  }
+
+  const stats = harness.sandbox.__NUVIO_FRAME_PACE__.getStats();
+  assert.equal(
+    stats.windowsCompleted,
+    100,
+    "telemetry keeps recording across all 100 slow windows"
+  );
+  assert.equal(stats.slowWindowStreak, 100);
+  assert.ok(
+    stats.lastMedianMs > 200,
+    `expected >200ms lostMs telemetry, got ${stats.lastMedianMs}`
+  );
+  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null, "never writes nuvio.tvMeasuredTier");
+  assert.equal(harness.getApplyPerformanceModeCalls(), 0, "never re-applies constrained mode");
+  assert.equal(harness.warnings.length, 0, "never logs constrained demotion warning");
+  assert.equal(
+    harness.runtime.getTvRuntimePerformanceProfile({ forceRefresh: true }).isPerformanceConstrained,
+    false
+  );
+});
+
+test("forcedTier full overrides measured-slow, legacy, and low-memory rules and skips frame-pace demotion", () => {
+  const storage = memoryStorage({
+    "nuvio.debug.forceTvTier": "full"
+  });
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 220 }, storage);
+
+  const harness = createWatchTvFramePaceHarness({
+    webos: false,
+    tizenVersion: "5.5",
+    chromium: 69,
+    memory: 1,
+    storage
+  });
+
+  const profile = harness.runtime.getTvRuntimePerformanceProfile();
+  assert.equal(profile.isPerformanceConstrained, false);
+  assert.equal(profile.isLegacyTvRuntime, false);
+  assert.equal(profile.isMeasuredSlow, false);
+  assert.equal(
+    harness.listeners.size,
+    0,
+    "forced full returns early without attaching demotion watcher"
+  );
+});
+
+test("forcedTier constrained, legacy Tizen 5.5, and low-memory Tizen stay constrained as expected", () => {
+  const forcedStorage = memoryStorage({ "nuvio.debug.forceTvTier": "constrained" });
+  const forcedProfile = loadTvRuntimeModule({
+    webos: false,
+    tizenVersion: "9.0",
+    chromium: 120,
+    memory: 2,
+    storage: forcedStorage
+  }).getTvRuntimePerformanceProfile();
+  assert.equal(forcedProfile.isPerformanceConstrained, true);
+
+  const legacyModule = loadTvRuntimeModule({
+    webos: false,
+    tizenVersion: "5.5",
+    chromium: 69,
+    memory: 2
+  });
+  const legacyProfile = legacyModule.getTvRuntimePerformanceProfile();
+  assert.equal(legacyProfile.isPerformanceConstrained, true);
+  assert.equal(legacyProfile.isLegacyTvRuntime, true);
+  assert.equal(legacyModule.isModernTizenExemptFromAutoDemotion(legacyProfile), false);
+
+  const lowMemModule = loadTvRuntimeModule({
+    webos: false,
+    tizenVersion: "9.0",
+    chromium: 120,
+    memory: 1
+  });
+  const lowMemProfile = lowMemModule.getTvRuntimePerformanceProfile();
+  assert.equal(lowMemProfile.isPerformanceConstrained, true);
+  assert.equal(lowMemModule.isModernTizenExemptFromAutoDemotion(lowMemProfile), false);
+});
+
+test("non-exempt modern webOS ignores non-directional keys, modals, sidebar, trailers, bursts, and non-home routes, then demotes on sustained slow directional Home D-pad windows", () => {
+  const storage = memoryStorage();
+  const harness = createWatchTvFramePaceHarness({
+    webos: true,
+    chromium: 94,
+    memory: 2,
+    storage
+  });
+
+  assert.equal(harness.listeners.size, 1);
+  harness.advanceTime(25000);
+
+  // Non-directional keys must be ignored.
+  for (const ignoredEvent of [
+    { keyCode: 13, key: "Enter" },
+    { keyCode: 461, key: "Back" },
+    { keyCode: 10009, key: "XF86Back" },
+    { keyCode: 27, key: "Escape" },
+    { keyCode: 76, key: "l" }
+  ]) {
+    harness.advanceTime(800);
+    harness.dispatchKey(ignoredEvent);
+    assert.equal(harness.rafQueue.length, 0, `expected key ${ignoredEvent.key} to be ignored`);
+  }
+
+  // Modal open, sidebar focused, inline trailer iframe, playing trailer video, non-home route must be ignored.
+  harness.setModalOpen(true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0, "modal open suppresses sampling");
+  harness.setModalOpen(false);
+
+  harness.setSidebarFocused(true, false);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0, "sidebar DOM focus suppresses sampling");
+  harness.setSidebarFocused(true, true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0, "sidebar activeElement focus suppresses sampling");
+  harness.setSidebarFocused(false);
+
+  harness.setTrailerIframeActive(true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 39, key: "ArrowRight" });
+  assert.equal(harness.rafQueue.length, 0, "inline trailer iframe suppresses sampling");
+  harness.setTrailerIframeActive(false);
+
+  harness.setTrailerVideoPlaying(true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 39, key: "ArrowRight" });
+  assert.equal(harness.rafQueue.length, 0, "playing inline trailer video suppresses sampling");
+  harness.setTrailerVideoPlaying(false);
+
+  harness.setRoute("player");
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0, "non-home route suppresses sampling");
+  harness.setRoute("home");
+
+  // Fast burst gap (< 600ms) suppresses sampling for 650ms.
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 1);
+  // Press again 400ms later (< 600ms burst gap) -> triggers 650ms suppression and invalidates in-flight sample.
+  harness.advanceTime(400);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  while (harness.rafQueue.length) {
+    harness.advanceTime(120);
+    harness.rafQueue.shift()(harness.getTime());
+  }
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.samples.length, 0, "burst invalidates sample");
+
+  // Wait past 650ms burst suppression, then drive 2 consecutive slow directional windows -> demotes.
+  harness.advanceTime(800);
+  for (let windowIdx = 0; windowIdx < 2; windowIdx += 1) {
+    for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+      harness.driveSlowWindowKey(700, 120);
+    }
+  }
+
+  assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
+  assert.equal(harness.getApplyPerformanceModeCalls(), 1);
+  assert.equal(harness.listeners.size, 0, "detaches keydown listener after demotion");
+  assert.equal(
+    harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
+    true,
+    "non-exempt webOS profile moves to constrained after sustained slow Home windows"
+  );
+});
+
+test("watchTvFramePace avoids full-document querySelector scans on repeats, bursts, and HomeScreen O(1) state fast-paths", () => {
+  const mountedHomeTrailerLayers = new Set();
+  let focusedNode = { closest: () => null };
+  const homeScreenMock = {
+    sidebarExpanded: false,
+    getCurrentFocusedNode: () => focusedNode,
+    mountedHomeTrailerLayers
+  };
+
+  // First verify held-key repeats and rapid bursts exit before ANY document query even without a screen fast-path.
+  const noScreenHarness = createWatchTvFramePaceHarness({
+    webos: false,
+    tizenVersion: "9.0",
+    chromium: 120,
+    memory: 2,
+    currentScreen: null
+  });
+  noScreenHarness.advanceTime(25000);
+  noScreenHarness.resetDocumentQueryCounts();
+
+  for (let i = 0; i < 20; i += 1) {
+    noScreenHarness.advanceTime(33);
+    noScreenHarness.dispatchKey({ keyCode: 40, key: "ArrowDown", repeat: true });
+  }
+  assert.deepEqual(
+    noScreenHarness.getDocumentQueryCounts(),
+    { querySelector: 0, querySelectorAll: 0 },
+    "held-key repeats exit in O(1) before touching document queries"
+  );
+
+  // Rapid burst (< 600ms after a key) also skips document queries.
+  noScreenHarness.advanceTime(800);
+  noScreenHarness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  noScreenHarness.resetDocumentQueryCounts();
+  noScreenHarness.advanceTime(200);
+  noScreenHarness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.deepEqual(
+    noScreenHarness.getDocumentQueryCounts(),
+    { querySelector: 0, querySelectorAll: 0 },
+    "rapid burst keys exit in O(1) before touching document queries"
+  );
+
+  // With HomeScreen fast-path exposed via Router.getCurrentScreen(), normal navigation does ZERO document queries.
+  const screenHarness = createWatchTvFramePaceHarness({
+    webos: false,
+    tizenVersion: "9.0",
+    chromium: 120,
+    memory: 2,
+    currentScreen: homeScreenMock
+  });
+  screenHarness.advanceTime(25000);
+  screenHarness.resetDocumentQueryCounts();
+
+  for (let i = 0; i < 12; i += 1) {
+    screenHarness.driveSlowWindowKey(700, 120);
+  }
+  assert.deepEqual(
+    screenHarness.getDocumentQueryCounts(),
+    { querySelector: 0, querySelectorAll: 0 },
+    "HomeScreen O(1) state fast-path performs zero full-document DOM scans"
+  );
+  assert.equal(screenHarness.sandbox.__NUVIO_FRAME_PACE__.getStats().windowsCompleted, 1);
+
+  // Screen O(1) fast-paths still suppress sidebarExpanded, sidebar focused node, and mounted trailer layers.
+  homeScreenMock.sidebarExpanded = true;
+  screenHarness.advanceTime(800);
+  screenHarness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(screenHarness.rafQueue.length, 0, "screen.sidebarExpanded suppresses sampling");
+  homeScreenMock.sidebarExpanded = false;
+
+  focusedNode = { closest: (sel) => (sel.includes("home-sidebar") ? {} : null) };
+  screenHarness.advanceTime(800);
+  screenHarness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(screenHarness.rafQueue.length, 0, "screen sidebar focused node suppresses sampling");
+  focusedNode = { closest: () => null };
+
+  const activeTrailerLayer = {
+    isConnected: true,
+    querySelector: (sel) =>
+      sel.includes("home-inline-trailer-video")
+        ? { isConnected: true, paused: false, ended: false }
+        : null
+  };
+  mountedHomeTrailerLayers.add(activeTrailerLayer);
+  screenHarness.advanceTime(800);
+  screenHarness.dispatchKey({ keyCode: 39, key: "ArrowRight" });
+  assert.equal(
+    screenHarness.rafQueue.length,
+    0,
+    "mountedHomeTrailerLayers active video suppresses sampling"
+  );
+  mountedHomeTrailerLayers.clear();
+
+  assert.deepEqual(
+    screenHarness.getDocumentQueryCounts(),
+    { querySelector: 0, querySelectorAll: 0 },
+    "all O(1) screen suppression paths still avoid full-document DOM scans"
+  );
 });

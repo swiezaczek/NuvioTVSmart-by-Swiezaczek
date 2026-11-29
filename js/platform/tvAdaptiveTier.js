@@ -12,6 +12,10 @@ export const TV_FRAME_PACE_POLICY = Object.freeze({
   sampleKeys: 12,
   frameMs: 16.7,
   lateFrameMs: 25,
+  // Single-frame gaps above this limit are treated as pauses/outliers and discarded.
+  maxFrameIntervalMs: 1000,
+  // Optional TTL for queued samples and slow-window streaks across idle gaps (0 = disabled).
+  sampleMaxAgeMs: 0,
   // Measured with every effect on: a 2025 OLED loses about 33 ms of each
   // window, a 2019 entry-level set 75 to 120 ms (up to a third of every
   // animation). The limit sits between the two.
@@ -61,6 +65,14 @@ export function storeMeasuredTvTier(
   }
 }
 
+export function clearMeasuredTvTier(storage = globalThis.localStorage) {
+  try {
+    storage?.removeItem?.(STORAGE_KEY);
+  } catch (_error) {
+    // Ignore storage access errors on restricted runtimes.
+  }
+}
+
 export function median(values) {
   const sorted = values.slice().sort((left, right) => left - right);
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
@@ -71,15 +83,18 @@ export function createFramePaceMonitor({
   policy = TV_FRAME_PACE_POLICY,
   now = () => globalThis.performance.now(),
   requestFrame = (callback) => globalThis.requestAnimationFrame(callback),
-  shouldSample = null
+  shouldSample = null,
+  telemetryOnly = false
 } = {}) {
   const startedAt = now();
   const samples = [];
+  const sampleTimestamps = [];
   let sampling = false;
   let reported = false;
   let slowWindowStreak = 0;
   let windowsCompleted = 0;
   let lastMedianMs = 0;
+  let lastWindowAt = 0;
 
   return {
     samples,
@@ -100,18 +115,34 @@ export function createFramePaceMonitor({
       }
       sampling = true;
       const keyAt = now();
-      let lastFrameAt = keyAt;
+      let lastFrameAt = null;
       let lostMs = 0;
+      const maxFrameIntervalMs =
+        Number(policy.maxFrameIntervalMs) > 0 ? Number(policy.maxFrameIntervalMs) : 1000;
       const onFrame = () => {
         const frameAt = now();
-        const interval = frameAt - lastFrameAt;
-        lastFrameAt = frameAt;
-        if (globalThis.document?.hidden || interval > 1000) {
+        if (globalThis.document?.hidden) {
           sampling = false;
           return;
         }
-        if (interval > policy.lateFrameMs) {
-          lostMs += interval - policy.frameMs;
+        if (lastFrameAt === null) {
+          // Anchor cadence to the first rAF callback so synchronous keydown
+          // dispatch and initial VSync phase wait do not inflate frame-1 lostMs.
+          if (frameAt - keyAt > maxFrameIntervalMs) {
+            sampling = false;
+            return;
+          }
+          lastFrameAt = frameAt;
+        } else {
+          const interval = frameAt - lastFrameAt;
+          lastFrameAt = frameAt;
+          if (interval > maxFrameIntervalMs) {
+            sampling = false;
+            return;
+          }
+          if (interval > policy.lateFrameMs) {
+            lostMs += interval - policy.frameMs;
+          }
         }
         if (frameAt - keyAt < policy.windowMs) {
           requestFrame(onFrame);
@@ -121,17 +152,30 @@ export function createFramePaceMonitor({
         if (typeof shouldSample === "function" && !shouldSample()) {
           return;
         }
+        const sampleMaxAgeMs = Math.max(0, Number(policy.sampleMaxAgeMs || 0));
+        if (sampleMaxAgeMs > 0) {
+          while (sampleTimestamps.length && frameAt - sampleTimestamps[0] > sampleMaxAgeMs) {
+            samples.shift();
+            sampleTimestamps.shift();
+          }
+          if (lastWindowAt > 0 && frameAt - lastWindowAt > sampleMaxAgeMs) {
+            slowWindowStreak = 0;
+          }
+        }
         samples.push(lostMs);
+        sampleTimestamps.push(frameAt);
         const requiredSlowWindows = Math.max(1, Number(policy.consecutiveSlowWindows || 1));
         if (requiredSlowWindows > 1) {
           if (samples.length >= policy.sampleKeys) {
             const typical = median(samples);
             windowsCompleted += 1;
             lastMedianMs = typical;
+            lastWindowAt = frameAt;
             samples.length = 0;
+            sampleTimestamps.length = 0;
             if (typical > policy.slowLostMs) {
               slowWindowStreak += 1;
-              if (slowWindowStreak >= requiredSlowWindows) {
+              if (!telemetryOnly && slowWindowStreak >= requiredSlowWindows) {
                 reported = true;
                 onSlow?.(typical);
               }
@@ -142,12 +186,14 @@ export function createFramePaceMonitor({
         } else {
           if (samples.length > policy.sampleKeys) {
             samples.shift();
+            sampleTimestamps.shift();
           }
           if (samples.length >= policy.sampleKeys) {
             const typical = median(samples);
             windowsCompleted += 1;
             lastMedianMs = typical;
-            if (typical > policy.slowLostMs) {
+            lastWindowAt = frameAt;
+            if (!telemetryOnly && typical > policy.slowLostMs) {
               reported = true;
               onSlow?.(typical);
             }
