@@ -182,6 +182,7 @@ function createHarness({ usingAvPlay = true, reducedMotion = false } = {}) {
     postPlayAvPlayRevealTimer: null,
     postPlayAvPlayRevealFrame: null,
     postPlayAvPlayCoverActive: false,
+    postPlayAvPlayActiveVeil: null,
     applyAspectMode: (opts) => aspectCalls.push(opts),
     getPostPlayState: () => ({
       isVisible: false,
@@ -227,7 +228,7 @@ function createHarness({ usingAvPlay = true, reducedMotion = false } = {}) {
   };
 }
 
-test("Tizen AVPlay enter uses 0 setDisplayRect calls during cover, then 1 hidden resize + cloned-backdrop veil reveal", () => {
+test("Tizen AVPlay enter uses 0 setDisplayRect calls during 360ms cover, then 1 hidden resize + double-rAF cloned-backdrop veil reveal", () => {
   const h = createHarness({ usingAvPlay: true });
 
   h.screen.syncPostPlayPlayerSurface({
@@ -236,13 +237,14 @@ test("Tizen AVPlay enter uses 0 setDisplayRect calls during cover, then 1 hidden
     hasAutoPlayedTrailer: false
   });
 
-  // Cover phase: 0 hardware resize calls, cutout held off so backdrop fades in cleanly at 60 FPS.
+  // Cover phase: 0 hardware resize calls, cutout held off, corner border hidden.
   assert.equal(h.avPlayRectCalls.length, 0);
   assert.equal(h.screen.postPlayAvPlayCoverActive, true);
   assert.equal(h.background.style.clipPath || "", "");
+  assert.equal(h.postPlayMount.querySelector(".player-post-play-player-window").style.opacity, "0");
 
-  // Advance past 240ms cover -> single hidden setDisplayRect + cutout + veil created at opacity 1.
-  h.advanceTime(240);
+  // Advance past 360ms cover -> single hidden setDisplayRect + cutout + veil created at opacity 1.
+  h.advanceTime(360);
   assert.equal(h.avPlayRectCalls.length, 1);
   assert.deepEqual({ ...h.avPlayRectCalls[0].rect }, { x: 1274, y: 32, width: 614, height: 345 });
   assert.equal(h.avPlayRectCalls[0].opts.honorRect, true);
@@ -254,10 +256,26 @@ test("Tizen AVPlay enter uses 0 setDisplayRect calls during cover, then 1 hidden
   assert.equal(veil.style.opacity, "1");
   assert.ok(veil.querySelector(".player-post-play-backdrop"), "veil clones backdrop");
 
-  // Next rAF starts opacity 1 -> 0 reveal transition, then reveal timer cleans up veil.
+  // Simulate mid-reveal mount.innerHTML re-render detaching veil -> sync re-attaches it.
+  veil.remove();
+  assert.equal(h.postPlayMount.querySelector('[data-post-play-surface-veil="true"]'), null);
+  h.screen.syncPostPlayPlayerSurface({
+    isVisible: true,
+    isTrailerPlaying: false,
+    hasAutoPlayedTrailer: false
+  });
+  assert.ok(
+    h.postPlayMount.querySelector('[data-post-play-surface-veil="true"]'),
+    "active veil is re-attached"
+  );
+
+  // 1st rAF commits initial opacity: 1; 2nd rAF starts opacity 1 -> 0 reveal transition.
+  h.flushRafStep(16);
+  assert.equal(veil.style.opacity, "1");
   h.flushRafStep(16);
   assert.equal(veil.style.opacity, "0");
-  h.advanceTime(250);
+  assert.equal(h.postPlayMount.querySelector(".player-post-play-player-window").style.opacity, "1");
+  h.advanceTime(330);
   assert.equal(h.postPlayMount.querySelector('[data-post-play-surface-veil="true"]'), null);
 });
 
@@ -293,9 +311,10 @@ test("Tizen AVPlay return to fullscreen covers mini window first, then issues 1 
     isTrailerPlaying: false,
     hasAutoPlayedTrailer: false
   });
-  h.advanceTime(240);
+  h.advanceTime(360);
   h.flushRafStep(16);
-  h.advanceTime(250);
+  h.flushRafStep(16);
+  h.advanceTime(330);
   assert.equal(h.avPlayRectCalls.length, 1);
 
   h.screen.syncPostPlayPlayerSurface({
@@ -308,8 +327,10 @@ test("Tizen AVPlay return to fullscreen covers mini window first, then issues 1 
   assert.equal(h.avPlayRectCalls.length, 1, "fullscreen resize waits for exit veil cover");
 
   h.flushRafStep(16);
+  assert.equal(veil.style.opacity, "0");
+  h.flushRafStep(16);
   assert.equal(veil.style.opacity, "1");
-  h.advanceTime(120);
+  h.advanceTime(190);
 
   assert.equal(h.avPlayRectCalls.length, 2);
   assert.deepEqual({ ...h.avPlayRectCalls[1].rect }, { x: 0, y: 0, width: 1920, height: 1080 });

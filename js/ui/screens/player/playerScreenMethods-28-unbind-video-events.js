@@ -351,6 +351,8 @@ export function createPlayerScreenMethods28() {
         this.postPlayAvPlayRevealFrame = null;
       }
       this.postPlayAvPlayCoverActive = false;
+      this.postPlayAvPlayActiveVeil?.remove?.();
+      this.postPlayAvPlayActiveVeil = null;
       this.uiRefs?.postPlay?.querySelector?.('[data-post-play-surface-veil="true"]')?.remove?.();
     }
   };

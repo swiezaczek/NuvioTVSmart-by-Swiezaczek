@@ -5,9 +5,9 @@ import { CONTROLS_HIDE_TRANSITION_MS, syncHtmlSubtitleClearance } from "./subtit
 import * as internals from "./playerScreenContext.js";
 
 const POST_PLAY_SURFACE_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
-const TIZEN_AVPLAY_ENTER_COVER_MS = 240;
-const TIZEN_AVPLAY_ENTER_REVEAL_MS = 200;
-const TIZEN_AVPLAY_EXIT_COVER_MS = 100;
+const TIZEN_AVPLAY_ENTER_COVER_MS = 360;
+const TIZEN_AVPLAY_ENTER_REVEAL_MS = 280;
+const TIZEN_AVPLAY_EXIT_COVER_MS = 140;
 const TIZEN_AVPLAY_SURFACE_VEIL_ATTR = "data-post-play-surface-veil";
 
 function supportsPostPlayPolygonClipPath() {
@@ -211,6 +211,11 @@ export function createPlayerScreenMethods29() {
         }
         if (!currentBg) return;
         if (mode === "hidden" || (mode === "mini" && this.postPlayAvPlayCoverActive)) {
+          if (mode === "mini" && this.postPlayAvPlayCoverActive && playerWindow?.style) {
+            playerWindow.style.transition = "";
+            playerWindow.style.opacity = "0";
+            playerWindow.style.transform = "scale(0.94)";
+          }
           clearBackgroundCutout(currentBg);
           return;
         }
@@ -229,6 +234,15 @@ export function createPlayerScreenMethods29() {
         currentBg.style.maskPosition = position;
         currentBg.classList.toggle("has-player-window", true);
       };
+      const enteringAvPlayMini =
+        usingAvPlay &&
+        mode === "mini" &&
+        key !== this.postPlayPlayerSurfaceStateKey &&
+        !prefersReducedPostPlayMotion() &&
+        !["x", "y", "width", "height"].every((field) => (this.postPlayPlayerSurfaceRect || fullRect)[field] === targetRect[field]);
+      if (enteringAvPlayMini) {
+        this.postPlayAvPlayCoverActive = true;
+      }
       const initialMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
       if (mode !== "hidden" && initialMaskRect) {
         syncBackground(initialMaskRect);
@@ -243,7 +257,12 @@ export function createPlayerScreenMethods29() {
         if (video?.style) video.style.borderRadius = "";
         return;
       }
-      if (key === this.postPlayPlayerSurfaceStateKey) return;
+      if (key === this.postPlayPlayerSurfaceStateKey) {
+        if (this.postPlayAvPlayActiveVeil && this.uiRefs?.postPlay && !this.postPlayAvPlayActiveVeil.parentNode) {
+          this.uiRefs.postPlay.appendChild(this.postPlayAvPlayActiveVeil);
+        }
+        return;
+      }
       this.postPlayPlayerSurfaceStateKey = key;
       this.cancelPostPlayPlayerSurfaceAnimation();
       if (hidden) {
@@ -321,6 +340,17 @@ export function createPlayerScreenMethods29() {
       };
       if (usingAvPlay) {
         const postPlayMount = this.uiRefs?.postPlay;
+        const scheduleAfterPaint = (callback) => {
+          this.postPlayAvPlayRevealFrame = schedule(() => {
+            this.postPlayAvPlayRevealFrame = null;
+            if (this.postPlayPlayerSurfaceStateKey !== key) return;
+            this.postPlayAvPlayRevealFrame = schedule(() => {
+              this.postPlayAvPlayRevealFrame = null;
+              if (this.postPlayPlayerSurfaceStateKey !== key) return;
+              callback();
+            });
+          });
+        };
         if (mode === "mini") {
           this.postPlayAvPlayCoverActive = true;
           syncBackground(targetRect);
@@ -329,33 +359,54 @@ export function createPlayerScreenMethods29() {
             if (this.postPlayPlayerSurfaceStateKey !== key) return;
             const liveBg = postPlayMount?.querySelector?.(".player-post-play-background") || background;
             const veil = createPostPlaySurfaceVeil(postPlayMount, liveBg, targetRect, viewportWidth, viewportHeight, 1);
+            this.postPlayAvPlayActiveVeil = veil;
             this.postPlayAvPlayCoverActive = false;
             applyRect(targetRect);
+            const liveWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+            if (liveWindow?.style) {
+              liveWindow.style.transition = "";
+              liveWindow.style.opacity = "0";
+              liveWindow.style.transform = "scale(0.94)";
+            }
             if (!veil) {
+              if (liveWindow?.style) {
+                liveWindow.style.opacity = "";
+                liveWindow.style.transform = "";
+              }
               finish();
               return;
             }
-            this.postPlayAvPlayRevealFrame = schedule(() => {
-              this.postPlayAvPlayRevealFrame = null;
-              if (this.postPlayPlayerSurfaceStateKey !== key) return;
+            scheduleAfterPaint(() => {
               veil.style.transition = `opacity ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}`;
               veil.style.opacity = "0";
+              const revealWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+              if (revealWindow?.style) {
+                revealWindow.style.transition = `opacity ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}, transform ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}`;
+                revealWindow.style.opacity = "1";
+                revealWindow.style.transform = "scale(1)";
+              }
               this.postPlayAvPlayRevealTimer = setTimeout(() => {
                 this.postPlayAvPlayRevealTimer = null;
                 if (this.postPlayPlayerSurfaceStateKey !== key) return;
                 removePostPlaySurfaceVeil(postPlayMount);
+                this.postPlayAvPlayActiveVeil = null;
+                const doneWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+                if (doneWindow?.style) {
+                  doneWindow.style.transition = "";
+                  doneWindow.style.opacity = "";
+                  doneWindow.style.transform = "";
+                }
                 finish();
-              }, TIZEN_AVPLAY_ENTER_REVEAL_MS + 30);
+              }, TIZEN_AVPLAY_ENTER_REVEAL_MS + 40);
             });
           }, TIZEN_AVPLAY_ENTER_COVER_MS);
           return;
         }
         const liveBg = postPlayMount?.querySelector?.(".player-post-play-background") || background;
         const veil = createPostPlaySurfaceVeil(postPlayMount, liveBg, currentRect, viewportWidth, viewportHeight, 0);
+        this.postPlayAvPlayActiveVeil = veil;
         if (veil) {
-          this.postPlayAvPlayRevealFrame = schedule(() => {
-            this.postPlayAvPlayRevealFrame = null;
-            if (this.postPlayPlayerSurfaceStateKey !== key) return;
+          scheduleAfterPaint(() => {
             veil.style.transition = `opacity ${TIZEN_AVPLAY_EXIT_COVER_MS}ms ${POST_PLAY_SURFACE_EASING}`;
             veil.style.opacity = "1";
           });
@@ -365,8 +416,9 @@ export function createPlayerScreenMethods29() {
           if (this.postPlayPlayerSurfaceStateKey !== key) return;
           applyRect(targetRect);
           removePostPlaySurfaceVeil(postPlayMount);
+          this.postPlayAvPlayActiveVeil = null;
           finish();
-        }, TIZEN_AVPLAY_EXIT_COVER_MS);
+        }, TIZEN_AVPLAY_EXIT_COVER_MS + 40);
         return;
       }
       if (video?.style) {
