@@ -238,6 +238,10 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.postPlayPlayerSurfaceAnimationFrame = null;
   this.postPlayPlayerSurfaceAnimationUsesRaf = false;
   this.postPlayPlayerSurfaceRect = null;
+  this.postPlayAvPlayTransitionTimer = null;
+  this.postPlayAvPlayRevealTimer = null;
+  this.postPlayAvPlayRevealFrame = null;
+  this.postPlayAvPlayCoverActive = false;
   this.postPlaySubtitleOutputHidden = false;
   this.postPlayHiddenTextTrackIndexes = [];
   this.postPlayTrailerMedia = null;

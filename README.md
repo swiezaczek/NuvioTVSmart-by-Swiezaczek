@@ -14,6 +14,7 @@
 > - **Frame-synced trailer unmute (zero audio-before-video)**: keeps trailer audio muted until `firstFrame` / `requestVideoFrameCallback` visual reveal (`0 ms` reveal delay) with an autoplay-policy pause fallback.
 > - **OLED-friendly HDR & subtitle upgrades**: instant flicker-free HDR UI dimming before the first HDR frame (including the loading overlay and buffering spinner), linear HDR bitmap subtitle dimming, accurate SDR/HDR stream detection (avoiding false HDR triggers on tone-mapped/HLS SDR), live `hdrTextColor` editing during HDR playback, calibrated `75%–150%` line spacing aligned with Android TV (`1.15`), and subtitle outline thickness.
 > - **Extra UX & session hygiene**: Profile edit/copy PIN gate, FolderDetail poster hold-menu & top-header scroll snap, and cleaner sign-out/worker/cache teardown.
+- **60 FPS Tizen post-play mini-player transition**: Fixes the Tizen 9 AVPlay corner-cutout regression (`setDisplayMethod` before `setDisplayRect`), replaces choppy per-frame hardware resize loops on AVPlay with a 60 FPS crossfade + cloned-backdrop corner veil reveal (single hidden `setDisplayRect`), and animates HTML `<video>` post-play transitions via GPU `transform: translate3d(...) scale(...)`.
 >
 > ### Additional Benefits for Samsung Tizen + Vetro Users
 >

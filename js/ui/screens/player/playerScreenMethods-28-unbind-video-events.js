@@ -326,15 +326,32 @@ export function createPlayerScreenMethods28() {
       this.syncPlayerActionOverlayOffset();
     },
     cancelPostPlayPlayerSurfaceAnimation() {
-      if (this.postPlayPlayerSurfaceAnimationFrame == null) {
-        return;
+      if (this.postPlayPlayerSurfaceAnimationFrame != null) {
+        if (this.postPlayPlayerSurfaceAnimationUsesRaf) {
+          globalThis.cancelAnimationFrame?.(this.postPlayPlayerSurfaceAnimationFrame);
+        } else {
+          clearTimeout(this.postPlayPlayerSurfaceAnimationFrame);
+        }
+        this.postPlayPlayerSurfaceAnimationFrame = null;
       }
-      if (this.postPlayPlayerSurfaceAnimationUsesRaf) {
-        globalThis.cancelAnimationFrame?.(this.postPlayPlayerSurfaceAnimationFrame);
-      } else {
-        clearTimeout(this.postPlayPlayerSurfaceAnimationFrame);
+      if (this.postPlayAvPlayTransitionTimer != null) {
+        clearTimeout(this.postPlayAvPlayTransitionTimer);
+        this.postPlayAvPlayTransitionTimer = null;
       }
-      this.postPlayPlayerSurfaceAnimationFrame = null;
+      if (this.postPlayAvPlayRevealTimer != null) {
+        clearTimeout(this.postPlayAvPlayRevealTimer);
+        this.postPlayAvPlayRevealTimer = null;
+      }
+      if (this.postPlayAvPlayRevealFrame != null) {
+        if (this.postPlayPlayerSurfaceAnimationUsesRaf) {
+          globalThis.cancelAnimationFrame?.(this.postPlayAvPlayRevealFrame);
+        } else {
+          clearTimeout(this.postPlayAvPlayRevealFrame);
+        }
+        this.postPlayAvPlayRevealFrame = null;
+      }
+      this.postPlayAvPlayCoverActive = false;
+      this.uiRefs?.postPlay?.querySelector?.('[data-post-play-surface-veil="true"]')?.remove?.();
     }
   };
 }
