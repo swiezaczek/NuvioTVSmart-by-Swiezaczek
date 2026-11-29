@@ -159,17 +159,13 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
   // sustain the modern effect set either. Keep the check narrow (memory only),
   // because hardwareConcurrency would flag almost every TV.
   const lowMemoryTv = isLowMemoryDevice(getDeviceMemoryGb());
-  // Modern Samsung Tizen sets (Tizen 6.5+ / Chromium M85+, >1 GB RAM) are
-  // exempt from measured auto-demotion so temporary Home catalog spikes never
-  // latch them into performance-constrained mode.
+  // What the TV was measured to deliver decides after its generation does:
+  // see tvAdaptiveTier.js. When forced to "full", bypass legacy, low-memory,
+  // and measured-slow rules unconditionally so flagship sets can pin full mode.
   const forcedTier = readForcedTvTier();
   const appVersion = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
-  const modernTizenExempt =
-    isTizen && !isLegacyTvRuntime && !lowMemoryTv && forcedTier !== "constrained";
   const isMeasuredSlow =
-    forcedTier === "full" || modernTizenExempt
-      ? false
-      : readMeasuredTvTier(appVersion) === "constrained";
+    forcedTier === "full" ? false : readMeasuredTvTier(appVersion) === "constrained";
   const legacyRuntime = forcedTier === "full" ? false : isLegacyTvRuntime;
   const isPerformanceConstrained =
     forcedTier === "full"
@@ -189,19 +185,6 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
     isPerformanceConstrained
   });
   return cachedProfile;
-}
-
-export function isModernTizenExemptFromAutoDemotion(profile = null, deviceMemory) {
-  if (!profile?.isTvRuntime || profile.platform !== "tizen" || profile.isLegacyTvRuntime) {
-    return false;
-  }
-  const lowMemoryTv =
-    deviceMemory !== undefined
-      ? isLowMemoryDevice(deviceMemory)
-      : typeof profile.isLowMemoryTv === "boolean"
-        ? profile.isLowMemoryTv
-        : isLowMemoryDevice(getDeviceMemoryGb());
-  return !lowMemoryTv;
 }
 
 export function resetTvRuntimePerformanceProfile() {

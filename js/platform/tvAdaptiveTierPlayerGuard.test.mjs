@@ -33,7 +33,7 @@ function loadTvRuntimeModule({
     .replace(/^import[\s\S]*?;\r?\n/gm, "")
     .replace(/^export /gm, "");
   return vm.runInNewContext(
-    `${source}\n;({ getTvRuntimePerformanceProfile, isModernTizenExemptFromAutoDemotion, resetTvRuntimePerformanceProfile })`,
+    `${source}\n;({ getTvRuntimePerformanceProfile, resetTvRuntimePerformanceProfile })`,
     {
       __NUVIO_APP_VERSION__: appVersion,
       Platform: {
@@ -143,7 +143,6 @@ function createWatchTvFramePaceHarness({
     performance: { now: () => timeMs },
     requestAnimationFrame: (cb) => rafQueue.push(cb),
     getTvRuntimePerformanceProfile: runtime.getTvRuntimePerformanceProfile,
-    isModernTizenExemptFromAutoDemotion: runtime.isModernTizenExemptFromAutoDemotion,
     resetTvRuntimePerformanceProfile: runtime.resetTvRuntimePerformanceProfile,
     clearMeasuredTvTier: () => clearMeasuredTvTier(storage),
     readForcedTvTier: () => readForcedTvTier(storage),
@@ -445,10 +444,8 @@ test("clearMeasuredTvTier removes stored nuvio.tvMeasuredTier and tolerates brok
   });
 });
 
-test("modern Samsung Tizen (Tizen 9.0 / M120 / 2GB) clears stale latch, never enters constrained, and records 100 slow windows in telemetry-only mode", () => {
+test("modern Samsung Tizen (Tizen 9.0 / M120 / 2GB) in Auto mode filters false triggers and <=90ms jitter, then demotes after 2 consecutive genuine slow directional Home windows", () => {
   const storage = memoryStorage();
-  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 136.5 }, storage);
-
   const harness = createWatchTvFramePaceHarness({
     webos: false,
     tizenVersion: "9.0",
@@ -460,64 +457,165 @@ test("modern Samsung Tizen (Tizen 9.0 / M120 / 2GB) clears stale latch, never en
   const profile = harness.runtime.getTvRuntimePerformanceProfile();
   assert.equal(profile.isPerformanceConstrained, false);
   assert.equal(profile.isMeasuredSlow, false);
-  assert.equal(harness.runtime.isModernTizenExemptFromAutoDemotion(profile), true);
-  assert.equal(
-    storage.getItem("nuvio.tvMeasuredTier"),
-    null,
-    "stale nuvio.tvMeasuredTier latch is proactively cleared on startup"
-  );
+  assert.equal(harness.listeners.size, 1);
 
-  // Move past 20s warmup and fire 100 consecutive slow windows (>200ms lost per key).
   harness.advanceTime(25000);
-  for (let windowIdx = 0; windowIdx < 100; windowIdx += 1) {
+
+  // Moderate jitter (~66.6ms lost/key, > 60ms webOS threshold but <= 90ms modern Tizen threshold) must NOT demote.
+  for (let windowIdx = 0; windowIdx < 2; windowIdx += 1) {
+    for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+      harness.advanceTime(700);
+      harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+      assert.equal(harness.rafQueue.length, 1);
+      harness.advanceTime(20);
+      harness.rafQueue.shift()(harness.getTime());
+      harness.advanceTime(50);
+      harness.rafQueue.shift()(harness.getTime());
+      harness.advanceTime(50);
+      harness.rafQueue.shift()(harness.getTime());
+      while (harness.rafQueue.length) {
+        harness.advanceTime(16.7);
+        harness.rafQueue.shift()(harness.getTime());
+      }
+    }
+  }
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.getStats().windowsCompleted, 2);
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.getStats().slowWindowStreak, 0);
+  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
+
+  // Non-directional keys, repeats, bursts, modals, sidebar, trailers, non-home route, and >250ms outliers are ignored.
+  for (const ignoredEvent of [
+    { keyCode: 13, key: "Enter" },
+    { keyCode: 10009, key: "XF86Back" },
+    { keyCode: 461, key: "Back" },
+    { keyCode: 40, key: "ArrowDown", repeat: true }
+  ]) {
+    harness.advanceTime(800);
+    harness.dispatchKey(ignoredEvent);
+    assert.equal(harness.rafQueue.length, 0);
+  }
+
+  harness.setModalOpen(true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0);
+  harness.setModalOpen(false);
+
+  harness.setSidebarFocused(true, false);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0);
+  harness.setSidebarFocused(false);
+
+  harness.setTrailerIframeActive(true);
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 39, key: "ArrowRight" });
+  assert.equal(harness.rafQueue.length, 0);
+  harness.setTrailerIframeActive(false);
+
+  harness.setRoute("detail");
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  assert.equal(harness.rafQueue.length, 0);
+  harness.setRoute("home");
+
+  // Single-frame outlier (> 250ms) is discarded cleanly.
+  harness.advanceTime(800);
+  harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+  harness.advanceTime(20);
+  harness.rafQueue.shift()(harness.getTime());
+  harness.advanceTime(300);
+  harness.rafQueue.shift()(harness.getTime());
+  assert.equal(harness.rafQueue.length, 0);
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.samples.length, 0);
+
+  // 1 slow window (> 90ms) -> streak = 1, still full; 1 smooth window resets streak to 0.
+  for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+    harness.driveSlowWindowKey(700, 120);
+  }
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.getStats().slowWindowStreak, 1);
+  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
+
+  for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+    harness.advanceTime(700);
+    harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+    harness.advanceTime(20);
+    harness.rafQueue.shift()(harness.getTime());
+    while (harness.rafQueue.length) {
+      harness.advanceTime(16.7);
+      harness.rafQueue.shift()(harness.getTime());
+    }
+  }
+  assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.getStats().slowWindowStreak, 0);
+  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
+
+  // 2 consecutive genuine slow directional Home windows (> 90ms) -> demotes cleanly.
+  for (let windowIdx = 0; windowIdx < 2; windowIdx += 1) {
     for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
       harness.driveSlowWindowKey(700, 120);
     }
   }
 
-  const stats = harness.sandbox.__NUVIO_FRAME_PACE__.getStats();
+  assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
+  assert.equal(harness.getApplyPerformanceModeCalls(), 1);
+  assert.equal(harness.warnings.length, 1);
+  assert.equal(harness.listeners.size, 0, "detaches keydown listener after demotion");
   assert.equal(
-    stats.windowsCompleted,
-    100,
-    "telemetry keeps recording across all 100 slow windows"
-  );
-  assert.equal(stats.slowWindowStreak, 100);
-  assert.ok(
-    stats.lastMedianMs > 200,
-    `expected >200ms lostMs telemetry, got ${stats.lastMedianMs}`
-  );
-  assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null, "never writes nuvio.tvMeasuredTier");
-  assert.equal(harness.getApplyPerformanceModeCalls(), 0, "never re-applies constrained mode");
-  assert.equal(harness.warnings.length, 0, "never logs constrained demotion warning");
-  assert.equal(
-    harness.runtime.getTvRuntimePerformanceProfile({ forceRefresh: true }).isPerformanceConstrained,
-    false
+    harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
+    true,
+    "modern Tizen in Auto mode moves to constrained after sustained slow Home windows"
   );
 });
 
-test("forcedTier full overrides measured-slow, legacy, and low-memory rules and skips frame-pace demotion", () => {
-  const storage = memoryStorage({
-    "nuvio.debug.forceTvTier": "full"
-  });
-  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 220 }, storage);
+test("forcedTier full clears stale nuvio.tvMeasuredTier, overrides legacy/low-memory/measured-slow rules, and never demotes even across 100 slow windows", () => {
+  for (const scenario of [
+    { label: "modern Tizen 9.0 / 2GB", tizenVersion: "9.0", chromium: 120, memory: 2 },
+    { label: "legacy low-mem Tizen 5.5 / 1GB", tizenVersion: "5.5", chromium: 69, memory: 1 }
+  ]) {
+    const storage = memoryStorage({
+      "nuvio.debug.forceTvTier": "full"
+    });
+    storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 220 }, storage);
 
-  const harness = createWatchTvFramePaceHarness({
-    webos: false,
-    tizenVersion: "5.5",
-    chromium: 69,
-    memory: 1,
-    storage
-  });
+    const harness = createWatchTvFramePaceHarness({
+      webos: false,
+      tizenVersion: scenario.tizenVersion,
+      chromium: scenario.chromium,
+      memory: scenario.memory,
+      storage
+    });
 
-  const profile = harness.runtime.getTvRuntimePerformanceProfile();
-  assert.equal(profile.isPerformanceConstrained, false);
-  assert.equal(profile.isLegacyTvRuntime, false);
-  assert.equal(profile.isMeasuredSlow, false);
-  assert.equal(
-    harness.listeners.size,
-    0,
-    "forced full returns early without attaching demotion watcher"
-  );
+    const profile = harness.runtime.getTvRuntimePerformanceProfile();
+    assert.equal(profile.isPerformanceConstrained, false, `${scenario.label} stays full`);
+    assert.equal(profile.isLegacyTvRuntime, false, `${scenario.label} overrides legacy flag`);
+    assert.equal(profile.isMeasuredSlow, false, `${scenario.label} ignores measured slow`);
+    assert.equal(
+      storage.getItem("nuvio.tvMeasuredTier"),
+      null,
+      `${scenario.label} proactively clears stale nuvio.tvMeasuredTier`
+    );
+    assert.equal(
+      harness.listeners.size,
+      0,
+      `${scenario.label} attaches zero frame-pace listeners when forced full`
+    );
+
+    // Even across 100 slow windows' worth of directional keys, forced full never demotes.
+    harness.advanceTime(25000);
+    for (let i = 0; i < 100 * TV_FRAME_PACE_POLICY.sampleKeys; i += 1) {
+      harness.advanceTime(700);
+      harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+    }
+    assert.equal(harness.rafQueue.length, 0);
+    assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
+    assert.equal(harness.getApplyPerformanceModeCalls(), 0);
+    assert.equal(harness.warnings.length, 0);
+    assert.equal(
+      harness.runtime.getTvRuntimePerformanceProfile({ forceRefresh: true })
+        .isPerformanceConstrained,
+      false
+    );
+  }
 });
 
 test("forcedTier constrained, legacy Tizen 5.5, and low-memory Tizen stay constrained as expected", () => {
@@ -531,29 +629,26 @@ test("forcedTier constrained, legacy Tizen 5.5, and low-memory Tizen stay constr
   }).getTvRuntimePerformanceProfile();
   assert.equal(forcedProfile.isPerformanceConstrained, true);
 
-  const legacyModule = loadTvRuntimeModule({
+  const legacyProfile = loadTvRuntimeModule({
     webos: false,
     tizenVersion: "5.5",
     chromium: 69,
     memory: 2
-  });
-  const legacyProfile = legacyModule.getTvRuntimePerformanceProfile();
+  }).getTvRuntimePerformanceProfile();
   assert.equal(legacyProfile.isPerformanceConstrained, true);
   assert.equal(legacyProfile.isLegacyTvRuntime, true);
-  assert.equal(legacyModule.isModernTizenExemptFromAutoDemotion(legacyProfile), false);
 
-  const lowMemModule = loadTvRuntimeModule({
+  const lowMemProfile = loadTvRuntimeModule({
     webos: false,
     tizenVersion: "9.0",
     chromium: 120,
     memory: 1
-  });
-  const lowMemProfile = lowMemModule.getTvRuntimePerformanceProfile();
+  }).getTvRuntimePerformanceProfile();
   assert.equal(lowMemProfile.isPerformanceConstrained, true);
-  assert.equal(lowMemModule.isModernTizenExemptFromAutoDemotion(lowMemProfile), false);
+  assert.equal(lowMemProfile.isLowMemoryTv, true);
 });
 
-test("non-exempt modern webOS ignores non-directional keys, modals, sidebar, trailers, bursts, and non-home routes, then demotes on sustained slow directional Home D-pad windows", () => {
+test("modern webOS ignores non-directional keys, modals, sidebar, trailers, bursts, and non-home routes, then demotes on sustained slow directional Home D-pad windows", () => {
   const storage = memoryStorage();
   const harness = createWatchTvFramePaceHarness({
     webos: true,
@@ -640,7 +735,7 @@ test("non-exempt modern webOS ignores non-directional keys, modals, sidebar, tra
   assert.equal(
     harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
     true,
-    "non-exempt webOS profile moves to constrained after sustained slow Home windows"
+    "webOS profile moves to constrained after sustained slow Home windows"
   );
 });
 

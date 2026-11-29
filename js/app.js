@@ -32,7 +32,6 @@ import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
 import { PluginServiceClient } from "./platform/pluginServiceClient.js";
 import {
   getTvRuntimePerformanceProfile,
-  isModernTizenExemptFromAutoDemotion,
   resetTvRuntimePerformanceProfile
 } from "./platform/tvRuntimePerformance.js";
 import {
@@ -306,20 +305,19 @@ function applyPerformanceMode() {
 }
 
 // A TV on the full profile is watched after directional Home D-pad presses;
-// non-exempt sets that cannot hold their frame rate are moved to the
-// constrained profile, while modern Samsung Tizen sets run in telemetry-only
-// mode and can never auto-demote.
+// sets that cannot hold their frame rate across sustained windows are moved to
+// the constrained profile, unless pinned to "full" via nuvio.debug.forceTvTier.
 function watchTvFramePace() {
   const profile = getTvRuntimePerformanceProfile();
   if (!profile.isTvRuntime) {
     return;
   }
   const forcedTier = readForcedTvTier();
-  const modernTizenExempt = isModernTizenExemptFromAutoDemotion(profile);
-  if (modernTizenExempt) {
+  if (forcedTier === "full") {
     clearMeasuredTvTier();
+    return;
   }
-  if (forcedTier === "full" || profile.isPerformanceConstrained) {
+  if (profile.isPerformanceConstrained) {
     return;
   }
   const FAST_BURST_KEY_GAP_MS = 600;
@@ -410,9 +408,10 @@ function watchTvFramePace() {
     !isHomeInlineTrailerActive();
   const shouldSampleFramePace = () =>
     shouldSampleHomeRoute() && isHomePaceContextClear() && nowMs() >= burstSuppressUntil;
+  const isModernTizen = profile.platform === "tizen" && !profile.isLegacyTvRuntime;
   const pacePolicy = {
     ...TV_FRAME_PACE_POLICY,
-    slowLostMs: modernTizenExempt ? 90 : TV_FRAME_PACE_POLICY.slowLostMs,
+    slowLostMs: isModernTizen ? 90 : TV_FRAME_PACE_POLICY.slowLostMs,
     consecutiveSlowWindows: 2,
     maxFrameIntervalMs: 250,
     sampleMaxAgeMs: 30000
@@ -420,18 +419,13 @@ function watchTvFramePace() {
   const monitor = createFramePaceMonitor({
     shouldSample: shouldSampleFramePace,
     policy: pacePolicy,
-    telemetryOnly: modernTizenExempt,
-    onSlow: modernTizenExempt
-      ? () => {}
-      : (lostMs) => {
-          detachListener();
-          storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
-          resetTvRuntimePerformanceProfile();
-          applyPerformanceMode();
-          console.warn(
-            `TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`
-          );
-        }
+    onSlow: (lostMs) => {
+      detachListener();
+      storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
+      resetTvRuntimePerformanceProfile();
+      applyPerformanceMode();
+      console.warn(`TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`);
+    }
   });
   // Readable from the remote inspector when a set's tier is in question.
   globalThis.__NUVIO_FRAME_PACE__ = monitor;
