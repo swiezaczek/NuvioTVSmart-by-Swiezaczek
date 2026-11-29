@@ -1,7 +1,7 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./router.js";
 
-const HISTORY_RETURN_FALLBACK_MS = 220;
+const HISTORY_RETURN_FALLBACK_MS = 400;
 
 function getTimerApi() {
   const schedule =
@@ -91,6 +91,50 @@ export function createRouterMethods01() {
           })
         ).catch((error) => {
           console.warn("Pending history return fallback failed", pending.route, error);
+        });
+      }, HISTORY_RETURN_FALLBACK_MS);
+    },
+    cancelPendingPostPlayNavigationFallback() {
+      if (!this._pendingPostPlayNavigationFallbackTimer) {
+        return;
+      }
+      const { cancel } = getTimerApi();
+      try {
+        cancel?.(this._pendingPostPlayNavigationFallbackTimer);
+      } catch (_) {}
+      this._pendingPostPlayNavigationFallbackTimer = null;
+    },
+    armPendingPostPlayNavigationFallback(pending, sourceGuardNavigationId) {
+      this.cancelPendingPostPlayNavigationFallback();
+      const { schedule } = getTimerApi();
+      if (
+        typeof schedule !== "function" ||
+        !pending ||
+        this.pendingPostPlayNavigation !== pending ||
+        this.current !== pending.sourceRoute ||
+        this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
+      ) {
+        return;
+      }
+      this._pendingPostPlayNavigationFallbackTimer = schedule(() => {
+        this._pendingPostPlayNavigationFallbackTimer = null;
+        if (
+          this.pendingPostPlayNavigation !== pending ||
+          this.current !== pending.sourceRoute ||
+          this.routeReturnBackGuardNavigationId !== sourceGuardNavigationId
+        ) {
+          return;
+        }
+        this.pendingPostPlayNavigation = null;
+        this.suppressNextPopstate?.();
+        void Promise.resolve(
+          this.navigate(pending.route, pending.params, {
+            skipStackPush: true,
+            replaceHistory: true,
+            isBackNavigation: true
+          })
+        ).catch((error) => {
+          console.warn("Pending post-play navigation fallback failed", pending.route, error);
         });
       }, HISTORY_RETURN_FALLBACK_MS);
     },
@@ -292,16 +336,22 @@ export function createRouterMethods01() {
           !currentScreen?.hasBackDismissableOverlay?.();
         const consumeResult = !shouldSkipConsume && !shouldLetPlayerReturnToStream ? currentScreen?.consumeBackRequest?.() : false;
         if (consumeResult) {
+          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
+          this.cancelPendingHistoryBackFallback?.();
           if (consumeResult !== "history") {
             this.restoreCurrentHistoryState(state);
           }
           return;
         }
         if (this.current === "home" && (!state?.route || NON_BACKSTACK_ROUTES.has(state.route))) {
+          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
+          this.cancelPendingHistoryBackFallback?.();
           Platform.exitApp();
           return;
         }
         if (state?.route && this.routes[state.route]) {
+          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
+          this.cancelPendingHistoryBackFallback?.();
           await this.navigate(state.route, state.params || {}, {
             fromHistory: true,
             skipStackPush: true,
@@ -310,6 +360,8 @@ export function createRouterMethods01() {
           return;
         }
         if (this.current && this.current !== "home" && this.routes.home) {
+          this._popstateHandledCount = Number(this._popstateHandledCount || 0) + 1;
+          this.cancelPendingHistoryBackFallback?.();
           await this.navigate(
             "home",
             {},
@@ -435,6 +487,9 @@ export function createRouterMethods01() {
     beginRouteReturnBackGuard(isBackNavigation = false) {
       this.cancelPendingHistoryReturnFallback();
       this.pendingHistoryReturn = null;
+      this.cancelPendingPostPlayNavigationFallback();
+      this.pendingPostPlayNavigation = null;
+      this.skipConsumeNextPopstate = false;
       this.routeReturnBackGuardNavigationId += 1;
       const navigationId = this.routeReturnBackGuardNavigationId;
       const shouldGuard = Platform.isTizen() && Boolean(isBackNavigation);

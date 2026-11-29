@@ -132,6 +132,8 @@ export function createMetaDetailsScreenMethods27() {
       }
       this._pendingSectionsMeta = null;
       this._pendingSectionsFocusRestore = null;
+      this._insightPanelCache = null;
+      this._ratingSeasonCache = null;
       this.episodeThumbnailPrefetchCache = new Set();
       if (this.episodeThumbObserver) {
         try {

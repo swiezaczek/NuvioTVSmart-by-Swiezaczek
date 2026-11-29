@@ -755,7 +755,7 @@ test("normalizeContinueWatchingItem is O(1) idempotent via non-enumerable symbol
   assert.equal(needsContinueWatchingMetadataRefresh([noArt]), true);
 });
 
-test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy YouTube iframe hover fallback on Home/FolderDetail while keeping disabled/unreachable fallback", async () => {
+test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and defers YouTube iframe fallback on Home/FolderDetail behind >=2000ms quiet + !cameraScrolling while keeping disabled/unreachable immediate fallback", async () => {
   const {
     resolveVetroDirectTrailer,
     wasVetroTrailerUnavailable,
@@ -825,17 +825,30 @@ test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy Yo
     );
     assert.equal(fetchCalls, 1, "negative cache must key by cleanYtId across languages");
 
-    // 3. Home/FolderDetail getTrailerSourceForItem skips YouTube iframe fallback on Vetro 422.
-    const src13 = stripModule(
-      await readFile(
-        new URL("./homeScreenMethods-13-mount-trailer-layer.js", import.meta.url),
+    // 3. Home/FolderDetail getTrailerSourceForItem returns a quiet-deferred YouTube fallback
+    // on Vetro 422 (zero lost coverage) and mountTrailerLayer gates iframe creation behind
+    // >= 2000ms input quiet + !isHomeCameraScrolling() with clean cancellation.
+    const [src12, src13] = await Promise.all([
+      readFile(
+        new URL("./homeScreenMethods-12-sync-collection-hero-media.js", import.meta.url),
         "utf8"
-      )
-    );
+      ),
+      readFile(new URL("./homeScreenMethods-13-mount-trailer-layer.js", import.meta.url), "utf8")
+    ]);
+    let cameraScrolling = false;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const createdFrames = [];
+    const flushDueTimers = () => {
+      const entries = Array.from(timers.entries());
+      timers.clear();
+      entries.forEach(([, entry]) => entry.fn());
+    };
     const makeHome13 = ({ globalOverrides = {}, ...overrides } = {}) => {
       const ctx13 = vm.createContext({
         console,
         Date,
+        Math,
         Number,
         String,
         Boolean,
@@ -845,13 +858,55 @@ test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy Yo
         WeakMap,
         Promise,
         Object,
+        HTMLElement: class FakeHTMLElement {},
+        setTimeout: (fn, delay = 0) => {
+          const id = nextTimerId++;
+          timers.set(id, { id, fn, delay: Number(delay || 0) });
+          return id;
+        },
+        clearTimeout: (id) => {
+          timers.delete(id);
+        },
+        cancelIdleCallback: () => {},
+        getTrailerCleanupDelayMs: () => 5000,
+        window: {
+          addEventListener: () => {},
+          removeEventListener: () => {}
+        },
+        document: {
+          activeElement: null,
+          createElement: (tag) => {
+            const el = {
+              tagName: String(tag || "").toUpperCase(),
+              dataset: {},
+              isConnected: true,
+              parentElement: null,
+              contentWindow: { postMessage: () => {} },
+              setAttribute: () => {},
+              removeAttribute: () => {},
+              addEventListener: () => {},
+              remove: () => {
+                el.isConnected = false;
+              },
+              blur: () => {}
+            };
+            if (tag === "iframe") {
+              createdFrames.push(el);
+            }
+            return el;
+          }
+        },
         withResolvedTrailerSource: async (src) => src,
         wasVetroTrailerUnavailable,
         isVetroDirectTrailerEnabledAndConfigured,
+        isHomeCameraScrolling: () => cameraScrolling,
         ...globalOverrides,
         internals: {
           metaRepository: { getMetaFromAllAddons: async () => ({ status: "error" }) },
           isCollectionFolderItem: () => false,
+          normalizeCollectionFolderItem: (item) => item,
+          firstNonEmpty: (...vals) => vals.find(Boolean) || "",
+          getTvRuntimePerformanceProfile: () => ({ isTvRuntime: true }),
           resolveTrailerSource: (meta) =>
             meta?.ytId
               ? { kind: "youtube", ytId: meta.ytId, embedUrl: `https://proxy.test/?v=${meta.ytId}` }
@@ -871,24 +926,178 @@ test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy Yo
         }
       });
       ctx13.globalThis = ctx13;
-      vm.runInContext(`${src13}\nglobalThis.api = createHomeScreenMethods13();`, ctx13);
+      vm.runInContext(
+        `${stripModule(src12)}\n${stripModule(src13)}\nglobalThis.api = Object.assign(createHomeScreenMethods12(), createHomeScreenMethods13());`,
+        ctx13
+      );
       return ctx13.api;
     };
 
-    const home13 = makeHome13();
-    const skippedOn422 = await home13.getTrailerSourceForItem({
+    const makeLayer = () => {
+      const classes = new Set();
+      let child = null;
+      return {
+        isConnected: true,
+        classList: {
+          add: (...names) => names.forEach((n) => classes.add(n)),
+          remove: (...names) => names.forEach((n) => classes.delete(n)),
+          contains: (n) => classes.has(n)
+        },
+        closest: () => null,
+        querySelector: (sel) => (sel === "iframe" && child?.tagName === "IFRAME" ? child : null),
+        get firstElementChild() {
+          return child;
+        },
+        appendChild(node) {
+          child = node;
+          node.parentElement = this;
+        },
+        set innerHTML(v) {
+          if (v === "") {
+            child = null;
+          }
+        }
+      };
+    };
+
+    const api13 = makeHome13();
+    const focusedCard = {
+      id: "card-1",
+      isConnected: true,
+      classList: { contains: (c) => c === "focused" }
+    };
+    const makeHomeScreen = (proto = api13) => {
+      const heroLayer = makeLayer();
+      const screen = Object.assign(Object.create(proto), {
+        focusedPosterFlowToken: 1,
+        homeLoadToken: 1,
+        folderLoadToken: 0,
+        lastHomeInputAt: fakeNow,
+        homeDomPreserved: false,
+        mountedHomeTrailerLayers: new Set(),
+        isPerformanceConstrained: () => false,
+        getCurrentFocusedNode: () => focusedCard,
+        container: {
+          querySelector: (sel) => (sel === ".home-hero-trailer-layer" ? heroLayer : null)
+        }
+      });
+      return { screen, heroLayer };
+    };
+
+    const { screen: home13, heroLayer } = makeHomeScreen();
+    const deferredOn422 = await home13.getTrailerSourceForItem({
       id: "tt10",
       type: "movie",
       ytId: "m8vcBN8uza8"
     });
     assert.equal(
-      skippedOn422,
-      null,
-      "Home/FolderDetail inline preview must skip YT iframe when Vetro returned 422"
+      deferredOn422?.kind,
+      "youtube",
+      "Vetro 422 must preserve YouTube fallback coverage instead of returning null"
     );
+    assert.equal(deferredOn422?.vetroUnavailableFallback, true);
+    assert.equal(deferredOn422?.deferYoutubeFallbackQuietMs, 2000);
     assert.equal(fetchCalls, 1);
 
-    // 4. When Vetro is unreachable (not 422), YouTube fallback IS preserved!
+    // 3a. While browsing (0ms quiet) -> 0 iframe mounted, 2000ms quiet timer armed.
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    assert.equal(createdFrames.length, 0, "must not mount YouTube iframe while actively browsing");
+    assert.equal(timers.size, 1);
+    assert.equal(Array.from(timers.values())[0].delay, 2000);
+
+    // 3b. At +1900ms (still < 2000ms quiet) -> still 0 iframe mounted, re-scheduled for remaining 100ms.
+    fakeNow += 1900;
+    flushDueTimers();
+    assert.equal(createdFrames.length, 0, "must not mount before full 2000ms input quiet");
+    assert.equal(timers.size, 1);
+    assert.equal(Array.from(timers.values())[0].delay, 100);
+
+    // 3c. At +2000ms quiet BUT camera is still scrolling -> still 0 iframe mounted, polls at 200ms.
+    fakeNow += 100;
+    cameraScrolling = true;
+    flushDueTimers();
+    assert.equal(createdFrames.length, 0, "must wait while isHomeCameraScrolling() is true");
+    assert.equal(timers.size, 1);
+    assert.equal(Array.from(timers.values())[0].delay, 200);
+
+    // 3d. Once camera stops and >= 2000ms quiet -> mounts YouTube iframe cleanly!
+    cameraScrolling = false;
+    flushDueTimers();
+    assert.equal(
+      createdFrames.length,
+      1,
+      "must mount YouTube iframe once >= 2000ms quiet and camera stopped"
+    );
+    assert.equal(createdFrames[0].dataset.trailerSrc, deferredOn422.embedUrl);
+    home13.clearTrailerLayer(heroLayer);
+    timers.clear();
+    createdFrames.length = 0;
+
+    // 3e. Cancellation on focus change (cancelPendingDeferredTrailerMounts) -> 0 iframe mounted.
+    home13.lastHomeInputAt = fakeNow;
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    assert.equal(timers.size, 1);
+    home13.cancelPendingDeferredTrailerMounts();
+    assert.equal(
+      timers.size,
+      0,
+      "focus change must cancel pending deferred YT fallback timer immediately"
+    );
+    fakeNow += 3000;
+    flushDueTimers();
+    assert.equal(createdFrames.length, 0);
+
+    // 3f. Cancellation on cancelFocusedPosterFlow (focusedPosterFlowToken bump) -> 0 iframe mounted.
+    home13.lastHomeInputAt = fakeNow;
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    home13.focusedPosterFlowToken += 1;
+    fakeNow += 3000;
+    flushDueTimers();
+    assert.equal(
+      createdFrames.length,
+      0,
+      "focusedPosterFlowToken change must abort deferred YT fallback"
+    );
+
+    // 3g. Cancellation on clearTrailerLayer(container) -> 0 iframe mounted.
+    home13.lastHomeInputAt = fakeNow;
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    home13.clearTrailerLayer(heroLayer);
+    fakeNow += 3000;
+    flushDueTimers();
+    assert.equal(createdFrames.length, 0, "clearTrailerLayer must abort deferred YT fallback");
+
+    // 3h. Cancellation on collapseFocusedPoster / cleanup -> clears timer immediately, 0 iframe mounted.
+    home13.lastHomeInputAt = fakeNow;
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    assert.equal(timers.size, 1);
+    home13.collapseFocusedPoster();
+    assert.equal(
+      timers.size,
+      0,
+      "collapseFocusedPoster/cleanup must clear deferred YT fallback timer"
+    );
+    fakeNow += 3000;
+    flushDueTimers();
+    assert.equal(createdFrames.length, 0);
+
+    // 3i. Prototype isolation: FolderDetailScreen inheriting from HomeScreen keeps isolated deferred mount state.
+    const { screen: folder13, heroLayer: folderLayer } = makeHomeScreen(home13);
+    home13.lastHomeInputAt = fakeNow;
+    home13.mountTrailerLayer(heroLayer, deferredOn422);
+    folder13.lastHomeInputAt = fakeNow;
+    folder13.mountTrailerLayer(folderLayer, deferredOn422);
+    assert.equal(timers.size, 2);
+    folder13.cancelPendingDeferredTrailerMounts();
+    assert.equal(
+      timers.size,
+      1,
+      "cancelling FolderDetail deferred fallback must not cancel HomeScreen's timer"
+    );
+    home13.cancelPendingDeferredTrailerMounts();
+    assert.equal(timers.size, 0);
+
+    // 4. When Vetro is unreachable (not 422), immediate YouTube fallback IS preserved!
     fetchMode = "unreachable";
     const fallbackOnUnreachable = await home13.getTrailerSourceForItem({
       id: "tt11",
@@ -900,9 +1109,14 @@ test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy Yo
       "youtube",
       "unreachable Vetro must still fall back to YouTube"
     );
+    assert.equal(
+      fallbackOnUnreachable?.deferYoutubeFallbackQuietMs,
+      undefined,
+      "unreachable Vetro must keep immediate YouTube fallback without 2000ms quiet gate"
+    );
     assert.equal(wasVetroTrailerUnavailable("unreach1234"), false);
 
-    // 5. When Vetro direct trailers are disabled, YouTube fallback IS preserved even for a previously 422'd id!
+    // 5. When Vetro direct trailers are disabled, immediate YouTube fallback IS preserved even for a previously 422'd id!
     const home13Disabled = makeHome13({
       globalOverrides: {
         isVetroDirectTrailerEnabledAndConfigured: () => false
@@ -917,6 +1131,11 @@ test("Vetro HTTP 422 negative-caches by cleanYtId for 5m and suppresses heavy Yo
       fallbackOnDisabled?.kind,
       "youtube",
       "disabled Vetro must preserve YouTube fallback"
+    );
+    assert.equal(
+      fallbackOnDisabled?.deferYoutubeFallbackQuietMs,
+      undefined,
+      "disabled Vetro must keep immediate YouTube fallback without 2000ms quiet gate"
     );
 
     // 6. After 5-minute TTL expiry, negative cache expires and re-fetches cleanly.

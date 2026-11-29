@@ -347,9 +347,12 @@
   height: 100%;
   background: var(--detail-bg) right top / cover no-repeat;
   opacity: 1;
+  transition: opacity 800ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+body:not(.performance-constrained) .series-detail-backdrop {
   transform: translateZ(0);
   will-change: opacity;
-  transition: opacity 800ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .series-detail-shell.detail-scrolled .series-detail-backdrop {

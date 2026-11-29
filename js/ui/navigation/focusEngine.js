@@ -125,7 +125,7 @@ export const FocusEngine = {
       return;
     }
 
-    Router.back();
+    Router.back({ skipConsume: true });
   },
 
   handleKey(event) {

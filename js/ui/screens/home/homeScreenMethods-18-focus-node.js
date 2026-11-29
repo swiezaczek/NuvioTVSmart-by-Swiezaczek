@@ -13,6 +13,9 @@ const MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS = 380;
 // TV runtimes (Tizen/webOS) wait past normal ~750ms vertical stepping so passing
 // collection rows does not launch multi-frame animated WebP software decodes.
 const TV_RUNTIME_COLLECTION_GIF_DWELL_DELAY_MS = 850;
+// Main-grid focus moves within this window count as consecutive browsing so
+// isolated stops on a collection card keep the snappy 380ms settle delay.
+const TV_RUNTIME_COLLECTION_GIF_CONSECUTIVE_WINDOW_MS = 1200;
 
 export function createHomeScreenMethods18() {
   const { HOME_PERF_DEBUG, homePerfNow, logHomePerf, groupNodesByOffsetTop, Platform, getTvRuntimePerformanceProfile } = internals;
@@ -25,6 +28,7 @@ export function createHomeScreenMethods18() {
       if (!current || !target || current === target) {
         return false;
       }
+      this.cancelPendingDeferredTrailerMounts?.();
       this.refreshPendingHomeTrailerCleanup();
       const focusStart = HOME_PERF_DEBUG ? homePerfNow() : 0;
       const scrollAdjustments = this.getExpandedPosterScrollAdjustments(current, target, direction);
@@ -60,10 +64,19 @@ export function createHomeScreenMethods18() {
           instant: shouldInstantCollapseExpandedPoster
         });
       }
-      current.classList.remove("focused");
-      target.classList.add("focused");
-      this.setCurrentFocusedNode(target);
       const now = Date.now();
+      const prevMainFocusMoveAt = Object.prototype.hasOwnProperty.call(this, "lastHomeFocusMoveAt")
+        ? Number(this.lastHomeFocusMoveAt || 0)
+        : 0;
+      const isMainTarget = this.isMainNode(target);
+      const isConsecutiveBrowsing =
+        Boolean(inputMeta?.repeat) ||
+        (prevMainFocusMoveAt > 0 &&
+          now >= prevMainFocusMoveAt &&
+          now - prevMainFocusMoveAt < TV_RUNTIME_COLLECTION_GIF_CONSECUTIVE_WINDOW_MS);
+      if (isMainTarget) {
+        this.lastHomeFocusMoveAt = now;
+      }
       const lastNativeFocusAt = Object.prototype.hasOwnProperty.call(this, "lastNativeFocusAt") ? Number(this.lastNativeFocusAt || 0) : 0;
       const ownDeferredTimer = Object.prototype.hasOwnProperty.call(this, "deferredNativeFocusTimer")
         ? this.deferredNativeFocusTimer
@@ -71,16 +84,24 @@ export function createHomeScreenMethods18() {
       const shouldDeferNativeFocus =
         typeof this.scheduleDeferredNativeFocus === "function" &&
         this.isMainNode(current) &&
-        this.isMainNode(target) &&
+        isMainTarget &&
         (Boolean(inputMeta?.repeat) || Boolean(ownDeferredTimer) || (lastNativeFocusAt > 0 && now - lastNativeFocusAt < 140)) &&
         globalThis?.document?.activeElement?.tagName !== "IFRAME" &&
         typeof setTimeout === "function";
-      if (shouldDeferNativeFocus) {
-        this.scheduleDeferredNativeFocus(target, 120);
-      } else {
+      if (!shouldDeferNativeFocus) {
+        // Focus natively BEFORE mutating .focused classes so Blink does not run
+        // UpdateStyleAndLayoutTree over newly dirtied .focused styles on single taps.
+        // boundHomeFocusInHandler suppresses programmatic focusin via
+        // pendingDelegatedFocusTarget without inspecting .focused.
         this.cancelDeferredNativeFocus?.();
         this.lastNativeFocusAt = now;
         this.focusWithoutAutoScroll(target, { suppressDelegatedFocus: true });
+      }
+      current.classList.remove("focused");
+      target.classList.add("focused");
+      this.setCurrentFocusedNode(target);
+      if (shouldDeferNativeFocus) {
+        this.scheduleDeferredNativeFocus(target, 120);
       }
       const deferHomeArtworkUntilSettle =
         direction === "up" ||
@@ -120,7 +141,8 @@ export function createHomeScreenMethods18() {
           deferHomeArtworkUntilSettle && (this.isPerformanceConstrained?.() || this.shouldUseBoundedHomeImageHydration?.());
         if (shouldDeferCollectionGif) {
           const isTvRuntime = Boolean(Platform?.isTizen?.() || Platform?.isWebOS?.() || getTvRuntimePerformanceProfile?.()?.isTvRuntime);
-          const collectionGifDelayMs = isTvRuntime ? TV_RUNTIME_COLLECTION_GIF_DWELL_DELAY_MS : MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS;
+          const collectionGifDelayMs =
+            isTvRuntime && isConsecutiveBrowsing ? TV_RUNTIME_COLLECTION_GIF_DWELL_DELAY_MS : MODERN_TV_COLLECTION_GIF_SETTLE_DELAY_MS;
           this.collectionFocusGifTimer = setTimeout(hydrateFocusedCollection, collectionGifDelayMs);
         } else if (typeof requestAnimationFrame === "function") {
           this.collectionFocusGifRaf = requestAnimationFrame(hydrateFocusedCollection);

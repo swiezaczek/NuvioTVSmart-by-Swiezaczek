@@ -812,7 +812,7 @@ test("Detail focusInList batches ALL geometry reads BEFORE DOM class/scroll/focu
   assert.equal(_scrollTop, 150);
 });
 
-test("Detail bindDetailChrome reads preview geometry before setting --detail-episode-radius, caches shell in scroll handler, and debounces insight/rating-season focusin on legacy-tizen", () => {
+test("Detail bindDetailChrome reads preview geometry before setting --detail-episode-radius, caches shell in scroll handler, switches insight tabs & rating seasons immediately (0ms), and still debounces episode season buttons on legacy-tizen", () => {
   const fakeTimers = createFakeTimers();
   const events = [];
   const scrollListeners = [];
@@ -821,6 +821,9 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
   let radiusSetCount = 0;
   let storedRadius = "";
   let updateCalls = 0;
+  let selectSeasonCalls = [];
+  let switchInsightCalls = [];
+  let switchRatingSeasonCalls = [];
 
   class FakeElement {}
   const shell = Object.assign(new FakeElement(), {
@@ -871,7 +874,7 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
     removeEventListener() {}
   };
 
-  let focusedTab = null;
+  let focusedNode = null;
   const tabMorelike = Object.assign(new FakeElement(), {
     dataset: { tab: "morelike" },
     matches: (sel) => sel === ".series-insight-tab.focusable"
@@ -883,6 +886,10 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
   const ratingSeason2 = Object.assign(new FakeElement(), {
     dataset: { season: "2" },
     matches: (sel) => sel === ".series-rating-season.focusable"
+  });
+  const episodeSeason2 = Object.assign(new FakeElement(), {
+    dataset: { season: "2" },
+    matches: (sel) => sel === ".series-season-btn.focusable"
   });
 
   const factory = loadFactory(
@@ -908,6 +915,7 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
     detailLoadToken: 1,
     meta: { id: "tt1", type: "series" },
     episodes: [],
+    selectedSeason: 1,
     seriesInsightTab: "cast",
     selectedRatingSeason: 1,
     isTrailerPlaying: false,
@@ -920,8 +928,9 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
         }
         if (sel === ".series-detail-description") return description;
         if (sel === ".series-detail-content") return content;
-        if (sel === ".series-insight-tab.focusable.focused") return focusedTab;
-        if (sel === ".series-rating-season.focusable.focused") return focusedTab;
+        if (sel === ".series-season-btn.focusable.focused") return focusedNode;
+        if (sel === ".series-insight-tab.focusable.focused") return focusedNode;
+        if (sel === ".series-rating-season.focusable.focused") return focusedNode;
         return null;
       },
       addEventListener(type, fn) {
@@ -936,6 +945,20 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
     restartTrailerAutoplayTimer() {},
     restorePendingFocus() {},
     syncEpisodeTitleMarquee() {},
+    selectSeason(season) {
+      selectSeasonCalls.push(season);
+      this.selectedSeason = season;
+    },
+    switchInsightTab(tab) {
+      switchInsightCalls.push(tab);
+      this.seriesInsightTab = tab;
+      return true;
+    },
+    switchRatingSeason(season) {
+      switchRatingSeasonCalls.push(season);
+      this.selectedRatingSeason = season;
+      return true;
+    },
     updateRenderedDetailSections() {
       updateCalls += 1;
     }
@@ -962,37 +985,451 @@ test("Detail bindDetailChrome reads preview geometry before setting --detail-epi
     "detailScrollHandler must use cached shell ref"
   );
 
-  // Stepping rapidly across insight tabs on legacy-tizen must debounce and only commit the settled tab.
+  // Insight tabs must switch IMMEDIATELY (0ms lag, 0 debounce timers, 0 full section rebuilds) even on legacy-tizen.
   const onFocusIn = focusListeners[focusListeners.length - 1];
-  focusedTab = tabMorelike;
+  focusedNode = tabMorelike;
   onFocusIn({ target: tabMorelike });
+  assert.equal(
+    fakeTimers.timers.size,
+    0,
+    "insight tab focusin must NOT arm a 220ms debounce timer"
+  );
+  assert.deepEqual(switchInsightCalls, ["morelike"]);
+  assert.equal(screen.seriesInsightTab, "morelike");
   assert.equal(
     updateCalls,
     0,
-    "insight tab focusin must not synchronously re-render on legacy-tizen"
+    "cached insight tab switch must NOT call updateRenderedDetailSections"
   );
-  focusedTab = tabTrailer;
+
+  focusedNode = tabTrailer;
   onFocusIn({ target: tabTrailer });
+  assert.equal(fakeTimers.timers.size, 0);
+  assert.deepEqual(switchInsightCalls, ["morelike", "trailer"]);
+  assert.equal(screen.seriesInsightTab, "trailer");
+
+  // Rating season chip must also switch IMMEDIATELY (0ms lag, 0 debounce timers) via switchRatingSeason.
+  focusedNode = ratingSeason2;
+  onFocusIn({ target: ratingSeason2 });
+  assert.equal(
+    fakeTimers.timers.size,
+    0,
+    "rating-season focusin must NOT arm a 220ms debounce timer"
+  );
+  assert.deepEqual(switchRatingSeasonCalls, [2]);
+  assert.equal(screen.selectedRatingSeason, 2);
+  assert.equal(updateCalls, 0);
+
+  // Episode season buttons must still debounce on legacy-tizen.
+  focusedNode = episodeSeason2;
+  onFocusIn({ target: episodeSeason2 });
   assert.equal(
     fakeTimers.timers.size,
     1,
-    "moving focus to next tab must cancel previous settle timer"
+    "episode season button must still debounce on legacy-tizen"
   );
+  assert.deepEqual(selectSeasonCalls, []);
   fakeTimers.flushAll();
-  assert.equal(updateCalls, 1);
-  assert.equal(screen.seriesInsightTab, "trailer");
+  assert.deepEqual(selectSeasonCalls, [2]);
+});
 
-  // Rating season chip must also debounce on legacy-tizen.
-  focusedTab = ratingSeason2;
-  onFocusIn({ target: ratingSeason2 });
-  assert.equal(
-    updateCalls,
-    1,
-    "rating-season focusin must not synchronously re-render on legacy-tizen"
+test("Detail switchInsightTab & switchRatingSeason toggle cached DOM panels in 0ms without full innerHTML/bindDetailChrome/indexFocusables, invalidate on data change, and reset cache on title switch/cleanup", () => {
+  class MiniNode {
+    constructor(tag = "div", className = "", dataset = {}, textContent = "") {
+      this.tagName = tag.toUpperCase();
+      this._classSet = new Set(
+        String(className || "")
+          .split(/\s+/)
+          .filter(Boolean)
+      );
+      this.dataset = { ...dataset };
+      this.children = [];
+      this.parentNode = null;
+      this.scrollLeft = 0;
+      this.tabIndex = -1;
+      this.textContent = textContent;
+      this._innerHTML = "";
+      this.innerHTMLWrites = 0;
+      this.classList = {
+        contains: (c) => this._classSet.has(c),
+        add: (c) => this._classSet.add(c),
+        remove: (c) => this._classSet.delete(c),
+        toggle: (c, force) => {
+          const next = force === undefined ? !this._classSet.has(c) : Boolean(force);
+          if (next) this._classSet.add(c);
+          else this._classSet.delete(c);
+          return next;
+        }
+      };
+    }
+    get className() {
+      return Array.from(this._classSet).join(" ");
+    }
+    set className(val) {
+      this._classSet = new Set(
+        String(val || "")
+          .split(/\s+/)
+          .filter(Boolean)
+      );
+    }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentNode.children.length
+        ? this.parentNode.children[idx + 1]
+        : null;
+    }
+    appendChild(child) {
+      if (child.parentNode) {
+        child.parentNode.removeChild(child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    replaceChild(nextChild, oldChild) {
+      const idx = this.children.indexOf(oldChild);
+      if (idx < 0) return oldChild;
+      if (nextChild.parentNode) {
+        nextChild.parentNode.removeChild(nextChild);
+      }
+      oldChild.parentNode = null;
+      nextChild.parentNode = this;
+      this.children[idx] = nextChild;
+      return oldChild;
+    }
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((c) => c.contains(node));
+    }
+    get innerHTML() {
+      return this._innerHTML;
+    }
+    set innerHTML(html) {
+      this.innerHTMLWrites += 1;
+      this._innerHTML = String(html || "");
+      this.children = [];
+      // Minimal parser for tracks, ratings summary/grid, and focusable cards in test markup.
+      const trackMatch = this._innerHTML.match(/data-scroll-key="([^"]+)"/);
+      if (this._innerHTML.includes("series-rating-summary")) {
+        const sumMatch = this._innerHTML.match(/class="series-rating-summary">([^<]*)<\/div>/);
+        const gridKeyMatch = this._innerHTML.match(
+          /series-episode-ratings-grid"[^>]*data-scroll-key="([^"]+)"/
+        );
+        const seasonsBar = new MiniNode("div", "series-rating-seasons");
+        const s1 = new MiniNode("button", "series-rating-season focusable selected", {
+          season: "1"
+        });
+        const s2 = new MiniNode("button", "series-rating-season focusable", { season: "2" });
+        seasonsBar.appendChild(s1);
+        seasonsBar.appendChild(s2);
+        const summary = new MiniNode(
+          "div",
+          "series-rating-summary",
+          {},
+          sumMatch ? sumMatch[1] : ""
+        );
+        const grid = new MiniNode("div", "series-episode-ratings-grid", {
+          scrollKey: gridKeyMatch ? gridKeyMatch[1] : "rating-chips:1"
+        });
+        const chip = new MiniNode("div", "series-episode-rating-chip focusable");
+        grid.appendChild(chip);
+        this.appendChild(seasonsBar);
+        this.appendChild(summary);
+        this.appendChild(grid);
+        return;
+      }
+      if (trackMatch) {
+        const track = new MiniNode("div", "detail-morelike-track", { scrollKey: trackMatch[1] });
+        const card = new MiniNode("article", "detail-morelike-card focusable");
+        track.appendChild(card);
+        this.appendChild(track);
+      }
+    }
+    _matches(sel) {
+      if (sel === "#detailInsightSectionMount") return this.id === "detailInsightSectionMount";
+      if (sel === "[data-scroll-key]") return Boolean(this.dataset?.scrollKey);
+      if (sel.startsWith(".")) {
+        return sel
+          .slice(1)
+          .split(".")
+          .every((cls) => this._classSet.has(cls));
+      }
+      return false;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child._matches(sel)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  let indexFocusablesCalls = 0;
+  let bindChromeCalls = 0;
+  let watchedBadgeCalls = 0;
+  let castRenderCalls = 0;
+  let moreLikeRenderCalls = 0;
+  let ratingsRenderCalls = 0;
+
+  const f08 = loadFactory(
+    detail08Src,
+    "createMetaDetailsScreenMethods08",
+    {
+      ScreenUtils: {
+        indexFocusables() {
+          indexFocusablesCalls += 1;
+        }
+      },
+      LayoutPreferences: { get: () => ({ detailImdbRatingsVisibility: "all" }) },
+      EPISODE_VIRTUALIZATION_THRESHOLD: 30,
+      isSeriesDetailMeta: () => true,
+      resolveDetailBackdropUrl: () => "",
+      resolveTrailerItems: (m) => m?.trailers || [],
+      captureHorizontalScrollMap: () => ({})
+    },
+    {
+      HTMLElement: MiniNode,
+      document: {
+        createElement: (tag) => new MiniNode(tag)
+      }
+    }
   );
-  fakeTimers.flushAll();
-  assert.equal(updateCalls, 2);
+  const f07 = loadFactory(
+    detail07Src,
+    "createMetaDetailsScreenMethods07",
+    { isSeriesDetailMeta: () => true },
+    {}
+  );
+  const f27 = loadFactory(
+    detail27Src,
+    "createMetaDetailsScreenMethods27",
+    {
+      ScreenUtils: { hide() {} },
+      TrailerManager: { teardown() {} }
+    },
+    {}
+  );
+
+  // Build initial mounted #detailInsightSectionMount with Cast rendered.
+  const container = new MiniNode("div", "detail-root");
+  const insightMount = new MiniNode("div");
+  insightMount.id = "detailInsightSectionMount";
+  const section = new MiniNode("section", "series-insight-section is-switching");
+  const tabsBar = new MiniNode("div", "series-insight-tabs", {
+    scrollKey: "people-tabs:series"
+  });
+  const btnCast = new MiniNode("button", "series-insight-tab focusable selected", {
+    tab: "cast"
+  });
+  const btnMorelike = new MiniNode("button", "series-insight-tab focusable", {
+    tab: "morelike"
+  });
+  const btnRatings = new MiniNode("button", "series-insight-tab focusable", {
+    tab: "ratings"
+  });
+  tabsBar.appendChild(btnCast);
+  tabsBar.appendChild(btnMorelike);
+  tabsBar.appendChild(btnRatings);
+  const initialCastTrack = new MiniNode("div", "series-cast-track", {
+    scrollKey: "cast:series"
+  });
+  initialCastTrack.scrollLeft = 180;
+  section.appendChild(tabsBar);
+  section.appendChild(initialCastTrack);
+  insightMount.appendChild(section);
+  container.appendChild(insightMount);
+
+  const screen = Object.assign(Object.create({ ...f08(), ...f07(), ...f27() }), {
+    detailLoadToken: 1,
+    meta: { id: "tt100", type: "series", trailers: [] },
+    episodes: [{ season: 1, episode: 1 }],
+    seriesInsightTab: "cast",
+    selectedRatingSeason: 1,
+    castItems: [{ name: "Actor A" }],
+    moreLikeThisItems: [{ id: "tt200", name: "Similar 1" }],
+    moreLikeThisSource: "tmdb",
+    collectionItems: [],
+    seriesRatingsBySeason: {
+      1: [{ episode: 1, rating: 8.5 }],
+      2: [
+        { episode: 1, rating: 9.1 },
+        { episode: 2, rating: 9.4 }
+      ]
+    },
+    watchedEpisodeKeys: new Set(),
+    restoredTrackScrollLeftByKey: {},
+    _detailFocusListCache: { stale: true },
+    _detailInsightMarkup: "full-cast-v1",
+    container,
+    renderSeriesCastTrack() {
+      castRenderCalls += 1;
+      return `<div class="series-cast-track" data-scroll-key="cast:series"></div>`;
+    },
+    renderPreviewRail(_items, _kind, key) {
+      moreLikeRenderCalls += 1;
+      return `<div class="detail-morelike-track" data-scroll-key="${key}">len:${this.moreLikeThisItems.length}</div>`;
+    },
+    renderMoreLikeThisAttribution() {
+      return "";
+    },
+    renderTrailerRail() {
+      return `<div class="detail-morelike-track" data-scroll-key="trailer:series"></div>`;
+    },
+    renderSeriesRatingsPanel() {
+      ratingsRenderCalls += 1;
+      const s = this.selectedRatingSeason;
+      const count = (this.seriesRatingsBySeason?.[s] || []).length;
+      return `<div class="series-rating-seasons"></div><div class="series-rating-summary">Season ${s} • ${count} episodes</div><div class="series-episode-ratings-grid" data-scroll-key="rating-chips:${s}"></div>`;
+    },
+    renderSeriesInsightSection() {
+      return `full-${this.seriesInsightTab}-s${this.selectedRatingSeason}-m${this.moreLikeThisItems.length}`;
+    },
+    refreshPreviewWatchedBadges: async () => {
+      watchedBadgeCalls += 1;
+    },
+    bindDetailChrome() {
+      bindChromeCalls += 1;
+    },
+    captureDetailFocus: () => null,
+    renderSeriesLayout() {},
+    cancelTraktCommentsRequest() {},
+    cancelPendingEpisodeHold() {},
+    cancelPendingSeasonHold() {},
+    cancelPendingPosterHold() {},
+    cancelPendingHeroHold() {},
+    destroyDetailHoldDialog() {},
+    clearEpisodeTitleMarquee() {},
+    stopTrailerPlayback() {}
+  });
+
+  // 1) Switch cast -> morelike (first visit: populates ONLY morelike panel, no full rebuild).
+  assert.equal(screen.switchInsightTab("morelike"), true);
+  assert.equal(screen.seriesInsightTab, "morelike");
+  assert.equal(btnCast.classList.contains("selected"), false);
+  assert.equal(btnMorelike.classList.contains("selected"), true);
+  assert.equal(
+    insightMount.innerHTMLWrites,
+    0,
+    "must NOT rewrite #detailInsightSectionMount.innerHTML"
+  );
+  assert.equal(indexFocusablesCalls, 0, "must NOT call full-screen ScreenUtils.indexFocusables");
+  assert.equal(bindChromeCalls, 0, "must NOT call full bindDetailChrome()");
+  assert.equal(screen._detailFocusListCache, null, "must invalidate D-pad focus list cache");
+  assert.equal(moreLikeRenderCalls, 1);
+  assert.equal(watchedBadgeCalls, 1);
+  const morelikeWrapper = section.querySelector(".series-insight-panel");
+  assert.equal(morelikeWrapper.dataset.insightTab, "morelike");
+  assert.equal(morelikeWrapper.innerHTMLWrites, 1);
+  const morelikeCard = morelikeWrapper.querySelector(".focusable");
+  assert.equal(morelikeCard.tabIndex, 0, "newly populated panel cards must be focusable");
+  const morelikeTrack = morelikeWrapper.querySelector("[data-scroll-key]");
+  morelikeTrack.scrollLeft = 320;
+
+  // 2) Switch morelike -> cast (CACHE HIT: 0 innerHTML writes, exact original cast track reused, scroll restored!).
+  assert.equal(screen.switchInsightTab("cast"), true);
+  assert.equal(castRenderCalls, 0, "cached cast panel must NOT re-render cast markup");
+  assert.equal(
+    section.querySelector(".series-cast-track"),
+    initialCastTrack,
+    "exact original cast DOM node must be re-attached"
+  );
+  assert.equal(initialCastTrack.scrollLeft, 180, "cast track scrollLeft must be restored");
+  assert.equal(bindChromeCalls, 0);
+  assert.equal(indexFocusablesCalls, 0);
+
+  // 3) Switch cast -> morelike again (CACHE HIT: 0 innerHTML, 0 renderPreviewRail, 0 watched badge re-fetch, scrollLeft preserved!).
+  assert.equal(screen.switchInsightTab("morelike"), true);
+  assert.equal(moreLikeRenderCalls, 1, "cached morelike panel must NOT re-render");
+  assert.equal(
+    morelikeWrapper.innerHTMLWrites,
+    1,
+    "cached morelike panel must NOT rewrite innerHTML"
+  );
+  assert.equal(watchedBadgeCalls, 1, "cached morelike panel must NOT re-query watched badges");
+  assert.equal(
+    section.querySelector(".series-insight-panel"),
+    morelikeWrapper,
+    "exact cached morelike wrapper must be reused"
+  );
+  assert.equal(morelikeTrack.scrollLeft, 320, "morelike scrollLeft must be restored");
+
+  // 4) Backing data arrives (new moreLikeThisItems array) -> invalidates ONLY morelike panel on next switch.
+  assert.equal(screen.switchInsightTab("cast"), true);
+  screen.moreLikeThisItems = [
+    { id: "tt200", name: "Similar 1" },
+    { id: "tt201", name: "Similar 2" }
+  ];
+  assert.equal(screen.switchInsightTab("morelike"), true);
+  assert.equal(moreLikeRenderCalls, 2, "changed moreLikeThisItems must refresh morelike panel");
+  assert.equal(morelikeWrapper.innerHTMLWrites, 2);
+  assert.equal(
+    insightMount.innerHTMLWrites,
+    0,
+    "still must NOT rebuild tabs or mount via innerHTML"
+  );
+
+  // 5) Switch to ratings tab and test instant in-place rating season switching (S1 -> S2 -> S1).
+  assert.equal(screen.switchInsightTab("ratings"), true);
+  assert.equal(ratingsRenderCalls, 1);
+  const s1Grid = section.querySelector(".series-episode-ratings-grid");
+  assert.equal(s1Grid.dataset.scrollKey, "rating-chips:1");
+
+  assert.equal(screen.switchRatingSeason(2), true);
   assert.equal(screen.selectedRatingSeason, 2);
+  assert.equal(ratingsRenderCalls, 2);
+  assert.equal(
+    section.querySelector(".series-rating-summary").textContent,
+    "Season 2 • 2 episodes"
+  );
+  const s2Grid = section.querySelector(".series-episode-ratings-grid");
+  assert.equal(s2Grid.dataset.scrollKey, "rating-chips:2");
+  assert.equal(insightMount.innerHTMLWrites, 0);
+  assert.equal(bindChromeCalls, 0);
+
+  // Returning to Season 1 must hit _ratingSeasonCache with 0 extra renderSeriesRatingsPanel calls!
+  assert.equal(screen.switchRatingSeason(1), true);
+  assert.equal(
+    ratingsRenderCalls,
+    2,
+    "cached rating season 1 must reuse DOM grid with 0 re-renders"
+  );
+  assert.equal(section.querySelector(".series-episode-ratings-grid"), s1Grid);
+  assert.equal(
+    section.querySelector(".series-rating-summary").textContent,
+    "Season 1 • 1 episodes"
+  );
+
+  // 6) Switching titles via render() (methods-07) and cleanup() (methods-27) must reset both caches!
+  assert.ok(screen._insightPanelCache);
+  assert.ok(screen._ratingSeasonCache);
+  screen.render({ id: "tt999", type: "series" });
+  assert.equal(screen._insightPanelCache, null, "render() must reset _insightPanelCache");
+  assert.equal(screen._ratingSeasonCache, null, "render() must reset _ratingSeasonCache");
+
+  // Re-populate cache, then verify cleanup() resets both caches too.
+  screen.seriesInsightTab = "cast";
+  screen._insightPanelCache = { token: 1, panels: new Map() };
+  screen._ratingSeasonCache = { token: 1, grids: new Map() };
+  screen.cleanup();
+  assert.equal(screen._insightPanelCache, null, "cleanup() must reset _insightPanelCache");
+  assert.equal(screen._ratingSeasonCache, null, "cleanup() must reset _ratingSeasonCache");
 });
 
 test("Detail _renderDetailSectionsNow skips bindDetailChrome/indexFocusables when zero sections changed and coalesces rapid enrichment updates", () => {
@@ -1179,14 +1616,46 @@ test("Detail _renderDetailSectionsNow skips bindDetailChrome/indexFocusables whe
   assert.equal(renderSectionPasses, 2, "new update after stale batch timer must flush cleanly");
 });
 
-test("Detail CSS promotes backdrop and vignette to GPU layers and sets layout+style containment on content", () => {
-  const backdropBlock = css40Src.match(/\.series-detail-backdrop\s*\{[\s\S]*?\}/)?.[0] || "";
-  assert.match(backdropBlock, /transform:\s*translateZ\(0\)/);
-  assert.match(backdropBlock, /will-change:\s*opacity/);
+test("Detail CSS scopes backdrop and vignette GPU layer promotion under body:not(.performance-constrained) and sets layout+style containment on content", () => {
+  const baseBackdropBlock = css40Src.match(/^\.series-detail-backdrop\s*\{[\s\S]*?\}/m)?.[0] || "";
+  assert.ok(baseBackdropBlock, "base .series-detail-backdrop block must exist");
+  assert.doesNotMatch(
+    baseBackdropBlock,
+    /transform:\s*translateZ\(0\)/,
+    "base .series-detail-backdrop must not force GPU layer on constrained TVs"
+  );
+  assert.doesNotMatch(
+    baseBackdropBlock,
+    /will-change:\s*opacity/,
+    "base .series-detail-backdrop must not set will-change: opacity on constrained TVs"
+  );
 
-  const vignetteBlock = css41Src.match(/\.series-detail-vignette\s*\{[\s\S]*?\}/)?.[0] || "";
-  assert.match(vignetteBlock, /transform:\s*translateZ\(0\)/);
-  assert.match(vignetteBlock, /will-change:\s*opacity/);
+  const promotedBackdropBlock =
+    css40Src.match(
+      /body:not\(\.performance-constrained\)\s+\.series-detail-backdrop\s*\{[\s\S]*?\}/
+    )?.[0] || "";
+  assert.match(promotedBackdropBlock, /transform:\s*translateZ\(0\)/);
+  assert.match(promotedBackdropBlock, /will-change:\s*opacity/);
+
+  const baseVignetteBlock = css41Src.match(/^\.series-detail-vignette\s*\{[\s\S]*?\}/m)?.[0] || "";
+  assert.ok(baseVignetteBlock, "base .series-detail-vignette block must exist");
+  assert.doesNotMatch(
+    baseVignetteBlock,
+    /transform:\s*translateZ\(0\)/,
+    "base .series-detail-vignette must not force GPU layer on constrained TVs"
+  );
+  assert.doesNotMatch(
+    baseVignetteBlock,
+    /will-change:\s*opacity/,
+    "base .series-detail-vignette must not set will-change: opacity on constrained TVs"
+  );
+
+  const promotedVignetteBlock =
+    css41Src.match(
+      /body:not\(\.performance-constrained\)\s+\.series-detail-vignette\s*\{[\s\S]*?\}/
+    )?.[0] || "";
+  assert.match(promotedVignetteBlock, /transform:\s*translateZ\(0\)/);
+  assert.match(promotedVignetteBlock, /will-change:\s*opacity/);
 
   const contentBlock = css41Src.match(/^\.series-detail-content\s*\{[\s\S]*?\}/m)?.[0] || "";
   assert.match(contentBlock, /contain:\s*layout style/);

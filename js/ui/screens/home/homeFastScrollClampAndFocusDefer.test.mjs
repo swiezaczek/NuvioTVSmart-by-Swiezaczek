@@ -349,6 +349,7 @@ test("landModernVerticalFastScroll handles parked rows, empty visibleRows fallba
 
 function buildFocusDeferHarness(scheduler) {
   const nativeFocusCalls = [];
+  const focusOps = [];
   const activeDoc = { activeElement: null };
   const stub = () => {};
   const ctx = vm.createContext({
@@ -390,6 +391,7 @@ function buildFocusDeferHarness(scheduler) {
       getTvHeroTransitionMode: () => "none",
       focusWithoutAutoScroll: (node) => {
         nativeFocusCalls.push(node?.id || null);
+        focusOps.push(`nativeFocus:${node?.id || ""}`);
       },
       setLegacySidebarExpanded: stub,
       setModernSidebarExpanded: stub,
@@ -434,7 +436,19 @@ function buildFocusDeferHarness(scheduler) {
     node.id = id;
     node.isConnected = true;
     node.dataset = { navZone: zone, navRow: "0", navCol: "0", action };
-    node.classList = createClassList(["focusable"]);
+    const baseClassList = createClassList(["focusable"]);
+    node.classList = {
+      add: (cls) => {
+        if (cls === "focused") focusOps.push(`addFocused:${id}`);
+        return baseClassList.add(cls);
+      },
+      remove: (cls) => {
+        if (cls === "focused") focusOps.push(`removeFocused:${id}`);
+        return baseClassList.remove(cls);
+      },
+      contains: (cls) => baseClassList.contains(cls),
+      toggle: (cls, force) => baseClassList.toggle(cls, force)
+    };
     node.closest = () => null;
     node.matches = () => false;
     return node;
@@ -517,20 +531,27 @@ function buildFocusDeferHarness(scheduler) {
     return { screen, nodes, viewport };
   };
 
-  return { ctx, nativeFocusCalls, activeDoc, makeScreen };
+  return { ctx, nativeFocusCalls, focusOps, activeDoc, makeScreen };
 }
 
 test("focusNode defers native element.focus() on rapid main-grid repeat and flushes on settle/keyup/Enter/Back/captureRouteState/cleanup", () => {
   const scheduler = createFakeScheduler(1000);
-  const { nativeFocusCalls, activeDoc, makeScreen } = buildFocusDeferHarness(scheduler);
+  const { nativeFocusCalls, focusOps, activeDoc, makeScreen } = buildFocusDeferHarness(scheduler);
   const { screen, nodes } = makeScreen();
   const [c0, c1, c2, c3, side0] = nodes;
 
-  // 1. Single tap (first focus, !repeat) -> immediate native focus.
+  // 1. Single tap (first focus, !repeat) -> immediate native focus BEFORE .focused mutations
+  // so Blink does not run UpdateStyleAndLayoutTree over newly dirtied .focused styles.
   c0.classList.add("focused");
   screen.setCurrentFocusedNode(c0);
+  focusOps.length = 0;
   screen.focusNode(c0, c1, "right", { repeat: false });
   assert.deepEqual(nativeFocusCalls, ["c1"]);
+  assert.deepEqual(
+    focusOps,
+    ["nativeFocus:c1", "removeFocused:c0", "addFocused:c1"],
+    "single-tap native focus must precede .focused class mutations"
+  );
   assert.equal(c1.classList.contains("focused"), true);
   assert.equal(screen.getCurrentFocusedNode(), c1);
 
@@ -629,10 +650,12 @@ test("deferred native focus state is strictly prototype-isolated between HomeScr
   home.screen.setCurrentFocusedNode(h0);
   home.screen.focusNode(h0, h1, "right", { repeat: true });
   assert.equal(Object.prototype.hasOwnProperty.call(home.screen, "deferredNativeFocusTimer"), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(home.screen, "lastHomeFocusMoveAt"), true);
   assert.equal(
     Object.prototype.hasOwnProperty.call(folder.screen, "deferredNativeFocusTimer"),
     false
   );
+  assert.equal(Object.prototype.hasOwnProperty.call(folder.screen, "lastHomeFocusMoveAt"), false);
   assert.equal(nativeFocusCalls.length, 0);
 
   // FolderDetailScreen first single tap MUST NOT inherit HomeScreen's deferredNativeFocusTimer or lastNativeFocusAt!

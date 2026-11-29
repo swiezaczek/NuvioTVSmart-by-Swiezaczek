@@ -134,6 +134,10 @@ function createMockHistory({
       if (mode === "swallow" || index <= 0) {
         return;
       }
+      if (mode === "drop-event") {
+        index -= 1;
+        return;
+      }
       dispatchIndex(index - 1);
     },
     go(delta) {
@@ -144,6 +148,10 @@ function createMockHistory({
       }
       const nextIndex = index + Number(delta || 0);
       if (nextIndex < 0 || nextIndex >= entries.length) {
+        return;
+      }
+      if (mode === "drop-event") {
+        index = nextIndex;
         return;
       }
       dispatchIndex(nextIndex);
@@ -222,7 +230,7 @@ function createRouterHarness({ historyOptions = {}, guardMs = 40 } = {}) {
   return { router, history, window };
 }
 
-test("Router.popToExistingRoute detaches trailer iframes and recovers via 220ms fallback when popstate never fires", async () => {
+test("Router.popToExistingRoute detaches trailer iframes and recovers via 400ms fallback when popstate never fires", async () => {
   const order = [];
   const { router, history } = createRouterHarness({
     historyOptions: {
@@ -249,7 +257,15 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 220ms 
   );
   assert.ok(router.pendingHistoryReturn, "pendingHistoryReturn should be armed immediately");
 
-  await new Promise((resolve) => setTimeout(resolve, 310));
+  // Must not prematurely race slow Tizen popstates (~223ms).
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(
+    router.current,
+    "stream",
+    "400ms fallback must not fire before 260ms so slow Tizen popstate can settle first"
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 220));
 
   assert.equal(router.pendingHistoryReturn, null, "fallback must clear pendingHistoryReturn");
   assert.equal(router.current, "detail", "fallback must navigate back to detail");
@@ -283,7 +299,7 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 220ms 
   assert.equal(multiPopped, true);
   assert.deepEqual(order, ["stopTrailerPlaybackForNavigation", "history.go:-2"]);
 
-  await new Promise((resolve) => setTimeout(resolve, 310));
+  await new Promise((resolve) => setTimeout(resolve, 480));
 
   assert.equal(router.current, "detail");
   assert.equal(router.pendingHistoryReturn, null);
@@ -295,9 +311,9 @@ test("Router.popToExistingRoute detaches trailer iframes and recovers via 220ms 
   assert.equal(router.routes.detail.mountCalls.at(-1).params.resumePositionMs, 42000);
 });
 
-test("Router.popToExistingRoute cancels 220ms fallback when popstate fires normally or navigate supersedes it", async () => {
+test("Router.popToExistingRoute cancels 400ms fallback when slow Tizen popstate fires or navigate supersedes it", async () => {
   const { router } = createRouterHarness({
-    historyOptions: { mode: "async", popstateDelayMs: 15 }
+    historyOptions: { mode: "async", popstateDelayMs: 250 }
   });
   await router.navigate("home", {});
   await router.navigate("detail", { itemId: "tt200", itemType: "movie" });
@@ -310,9 +326,13 @@ test("Router.popToExistingRoute cancels 220ms fallback when popstate fires norma
   };
 
   assert.equal(router.popToExistingRoute("detail", { itemId: "tt200" }), true);
-  await new Promise((resolve) => setTimeout(resolve, 380));
+  await new Promise((resolve) => setTimeout(resolve, 580));
   assert.equal(router.current, "detail");
-  assert.equal(detailMountCount, 1, "normal popstate must cancel fallback and mount detail once");
+  assert.equal(
+    detailMountCount,
+    1,
+    "slow 250ms popstate must cancel 400ms fallback and mount detail once"
+  );
 
   // Superseded by direct navigate() while popstate is swallowed.
   const { router: router2 } = createRouterHarness({
@@ -329,8 +349,304 @@ test("Router.popToExistingRoute cancels 220ms fallback when popstate fires norma
     null,
     "navigate() must clear superseded pending return"
   );
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await new Promise((resolve) => setTimeout(resolve, 480));
   assert.equal(router2.current, "player", "cancelled fallback must not pull user away from player");
+});
+
+test("Router.back uses 400ms fallback timing, recovers when history.state changes without popstate, and cancels on handled popstate", async () => {
+  // 1. Slow 250ms Tizen popstate arrives before 400ms fallback and mounts Home once.
+  const { router: slowRouter } = createRouterHarness({
+    historyOptions: { mode: "async", popstateDelayMs: 250 }
+  });
+  await slowRouter.navigate("home", {});
+  await slowRouter.navigate("detail", { itemId: "tt500", itemType: "movie" });
+  const slowHomeMountsBefore = slowRouter.routes.home.mountCalls.length;
+
+  await slowRouter.back();
+  await new Promise((resolve) => setTimeout(resolve, 480));
+  assert.equal(slowRouter.current, "home");
+  assert.equal(
+    slowRouter.routes.home.mountCalls.length,
+    slowHomeMountsBefore + 1,
+    "250ms popstate must cancel 400ms fallback without double-mounting"
+  );
+
+  // 2. history.back() updates history.state to target route but browser drops popstate:
+  // fallback must NOT falsely abort on liveState.route !== sourceRoute.
+  const { router: dropRouter, history: dropHistory } = createRouterHarness({
+    historyOptions: { mode: "drop-event" }
+  });
+  await dropRouter.navigate("home", {});
+  await dropRouter.navigate("detail", { itemId: "tt501", itemType: "movie" });
+  const dropHomeMountsBefore = dropRouter.routes.home.mountCalls.length;
+
+  await dropRouter.back();
+  assert.equal(
+    dropHistory.state?.route,
+    "home",
+    "drop-event mock mutates history.state without firing popstate"
+  );
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(dropRouter.current, "detail", "400ms fallback must not fire early at 260ms");
+
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.equal(
+    dropRouter.current,
+    "home",
+    "400ms fallback must recover even when history.state already changed without popstate"
+  );
+  assert.equal(dropRouter.routes.home.mountCalls.length, dropHomeMountsBefore + 1);
+  assert.equal(dropHistory.state?.route, "home");
+
+  // 3. Real popstate consumed by currentScreen.consumeBackRequest() cancels the 400ms fallback.
+  const { router: consumeRouter } = createRouterHarness({
+    historyOptions: { mode: "async", popstateDelayMs: 30 }
+  });
+  await consumeRouter.navigate("home", {});
+  await consumeRouter.navigate("detail", { itemId: "tt502", itemType: "movie" });
+  let consumeCalls = 0;
+  consumeRouter.routes.detail.consumeBackRequest = () => {
+    consumeCalls += 1;
+    // First call from direct Router.back() returns false; second call on popstate consumes it.
+    return consumeCalls >= 2;
+  };
+
+  await consumeRouter.back();
+  await new Promise((resolve) => setTimeout(resolve, 480));
+  assert.equal(consumeCalls, 2);
+  assert.equal(
+    consumeRouter.current,
+    "detail",
+    "fallback must not navigate away after popstate was consumed by screen"
+  );
+});
+
+test("Router.navigateFromPostPlayRecommendation recovers via 400ms fallback and cancels on popstate, navigate, and back", async () => {
+  // 1. Swallowed popstate recovers after 400ms, clears pendingPostPlayNavigation, and unblocks Back.
+  const { router, history } = createRouterHarness({
+    historyOptions: { mode: "swallow" }
+  });
+  await router.navigate("home", {});
+  await router.navigate("detail", { itemId: "tt600", itemType: "movie" });
+  await router.navigate("stream", { itemId: "tt600", itemType: "movie" });
+  await router.navigate("player", { itemId: "tt600", itemType: "movie" });
+  const detailMountsBefore = router.routes.detail.mountCalls.length;
+
+  const started = router.navigateFromPostPlayRecommendation("detail", {
+    itemId: "tt601",
+    itemType: "movie"
+  });
+  assert.equal(started, true);
+  assert.ok(router.pendingPostPlayNavigation, "pendingPostPlayNavigation should be armed");
+  assert.deepEqual(history.goCalls, [-2]);
+
+  // Back while pending returns early without cancelling the recovery timer.
+  await router.back();
+  assert.equal(router.current, "player");
+  assert.ok(router.pendingPostPlayNavigation);
+
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(router.current, "player", "post-play fallback must wait 400ms before firing");
+
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.equal(
+    router.pendingPostPlayNavigation,
+    null,
+    "fallback must clear pendingPostPlayNavigation"
+  );
+  assert.equal(router.current, "detail", "fallback must navigate to post-play recommendation");
+  assert.equal(router.currentParams.itemId, "tt601");
+  assert.equal(router.routes.detail.mountCalls.length, detailMountsBefore + 1);
+  assert.equal(router.routes.detail.mountCalls.at(-1).context.isBackNavigation, true);
+  assert.equal(history.state?.route, "detail");
+
+  // Late popstate arriving after fallback must be suppressed.
+  for (const listener of history.listeners) {
+    await listener({ state: { route: "detail", params: { itemId: "tt600" } } });
+  }
+  assert.equal(router.routes.detail.mountCalls.length, detailMountsBefore + 1);
+
+  // Subsequent Back works (not permanently stuck behind pendingPostPlayNavigation).
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await router.back();
+  await new Promise((resolve) => setTimeout(resolve, 480));
+  assert.equal(router.current, "detail");
+  assert.equal(router.currentParams.itemId, "tt600");
+
+  // 2. Normal slow 250ms popstate cancels the 400ms fallback and mounts recommendation once.
+  const { router: asyncRouter } = createRouterHarness({
+    historyOptions: { mode: "async", popstateDelayMs: 250 }
+  });
+  await asyncRouter.navigate("home", {});
+  await asyncRouter.navigate("detail", { itemId: "tt610", itemType: "movie" });
+  await asyncRouter.navigate("player", { itemId: "tt610", itemType: "movie" });
+  const asyncDetailMountsBefore = asyncRouter.routes.detail.mountCalls.length;
+
+  assert.equal(
+    asyncRouter.navigateFromPostPlayRecommendation("detail", {
+      itemId: "tt611",
+      itemType: "movie"
+    }),
+    true
+  );
+  await new Promise((resolve) => setTimeout(resolve, 520));
+  assert.equal(asyncRouter.pendingPostPlayNavigation, null);
+  assert.equal(asyncRouter.current, "detail");
+  assert.equal(asyncRouter.currentParams.itemId, "tt611");
+  assert.equal(
+    asyncRouter.routes.detail.mountCalls.length,
+    asyncDetailMountsBefore + 1,
+    "normal popstate must cancel post-play fallback and mount once"
+  );
+
+  // 3. Direct navigate() supersedes pendingPostPlayNavigation and cancels its fallback timer.
+  const { router: navRouter } = createRouterHarness({
+    historyOptions: { mode: "swallow" }
+  });
+  await navRouter.navigate("home", {});
+  await navRouter.navigate("detail", { itemId: "tt620", itemType: "movie" });
+  await navRouter.navigate("player", { itemId: "tt620", itemType: "movie" });
+
+  assert.equal(
+    navRouter.navigateFromPostPlayRecommendation("detail", {
+      itemId: "tt621",
+      itemType: "movie"
+    }),
+    true
+  );
+  await navRouter.navigate("home", {});
+  assert.equal(
+    navRouter.pendingPostPlayNavigation,
+    null,
+    "new navigate() must clear pendingPostPlayNavigation"
+  );
+  await new Promise((resolve) => setTimeout(resolve, 480));
+  assert.equal(
+    navRouter.current,
+    "home",
+    "cancelled post-play fallback must not pull user away from home"
+  );
+
+  // 4. Router.back() cancels any lingering post-play fallback timer cleanly.
+  let timerFired = false;
+  navRouter._pendingPostPlayNavigationFallbackTimer = setTimeout(() => {
+    timerFired = true;
+  }, 50);
+  await navRouter.navigate("detail", { itemId: "tt622", itemType: "movie" });
+  navRouter._pendingPostPlayNavigationFallbackTimer = setTimeout(() => {
+    timerFired = true;
+  }, 50);
+  await navRouter.back({ skipHistory: true });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(timerFired, false, "Router.back() must cancel any lingering post-play timer");
+});
+
+test("FocusEngine.handleBack invokes consumeBackRequest once when returning false and passes skipConsume to Router.back", async () => {
+  const { router } = createRouterHarness({
+    historyOptions: { mode: "sync" }
+  });
+  await router.navigate("home", {});
+  await router.navigate("detail", { itemId: "tt700", itemType: "movie" });
+
+  let consumeCalls = 0;
+  router.routes.detail.consumeBackRequest = () => {
+    consumeCalls += 1;
+    return false;
+  };
+
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevPlatform = globalThis.__NUVIO_PLATFORM__;
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  globalThis.document = {
+    hidden: false,
+    webkitHidden: false,
+    visibilityState: "visible",
+    activeElement: null,
+    body: { classList: { contains: () => false } },
+    documentElement: { classList: { add() {} } },
+    addEventListener() {},
+    contains: () => true
+  };
+  globalThis.window = { addEventListener() {} };
+  globalThis.__NUVIO_PLATFORM__ = "browser";
+  Object.defineProperty(globalThis, "navigator", {
+    value: { userAgent: "Mozilla/5.0" },
+    configurable: true
+  });
+
+  const { FocusEngine } = await import("./focusEngine.js");
+  const { Router } = await import("./routerState.js");
+
+  const origGetCurrentScreen = Router.getCurrentScreen;
+  const origBack = Router.back;
+  const origConsumeGuard = Router.consumeRouteReturnBackGuard;
+  const origSuppress = Router.suppressNextPopstate;
+
+  const receivedBackOptions = [];
+  Router.getCurrentScreen = () => router.getCurrentScreen();
+  Router.back = (options) => {
+    receivedBackOptions.push(options);
+    return router.back(options);
+  };
+  Router.consumeRouteReturnBackGuard = () => false;
+  Router.suppressNextPopstate = () => router.suppressNextPopstate();
+
+  FocusEngine.lastBackHandledAt = 0;
+  FocusEngine.resetActiveKeys();
+
+  try {
+    FocusEngine.handleBack({
+      key: "XF86Back",
+      keyCode: 10009,
+      repeat: false,
+      timeStamp: Date.now(),
+      target: {},
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() {}
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(
+      receivedBackOptions,
+      [{ skipConsume: true }],
+      "FocusEngine.handleBack must pass { skipConsume: true } to Router.back()"
+    );
+    assert.equal(
+      consumeCalls,
+      1,
+      "currentScreen.consumeBackRequest() must be invoked exactly once across FocusEngine -> Router.back -> popstate"
+    );
+    assert.equal(router.current, "home");
+
+    // Direct Router.back() callers without skipConsume still invoke consumeBackRequest().
+    await router.navigate("detail", { itemId: "tt701", itemType: "movie" });
+    let directConsumeCalls = 0;
+    router.routes.detail.consumeBackRequest = () => {
+      directConsumeCalls += 1;
+      return true;
+    };
+    await router.back();
+    assert.equal(
+      directConsumeCalls,
+      1,
+      "direct Router.back() must still invoke currentScreen.consumeBackRequest()"
+    );
+    assert.equal(router.current, "detail");
+  } finally {
+    Router.getCurrentScreen = origGetCurrentScreen;
+    Router.back = origBack;
+    Router.consumeRouteReturnBackGuard = origConsumeGuard;
+    Router.suppressNextPopstate = origSuppress;
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+    globalThis.__NUVIO_PLATFORM__ = prevPlatform;
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, "navigator", prevNavigator);
+    }
+  }
 });
 
 test("FocusEngine recovers from missed Back keyup after 600ms while blocking repeats and same-press aliases", async () => {

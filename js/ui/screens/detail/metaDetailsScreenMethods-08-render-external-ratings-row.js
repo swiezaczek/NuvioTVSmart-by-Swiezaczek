@@ -186,6 +186,8 @@ export function createMetaDetailsScreenMethods08() {
       this._detailInsightMarkup = insightMarkup;
       this._detailCommentsMarkup = commentsMarkup;
       this._detailCompanyMarkup = companyMarkup;
+      this._insightPanelCache = null;
+      this._ratingSeasonCache = null;
       this._lastDetailSectionsRenderAt = Date.now();
       this.bindDetailChrome();
     },
@@ -356,6 +358,8 @@ export function createMetaDetailsScreenMethods08() {
           ensureCaptured();
           insightMount.innerHTML = insightMarkup;
           this._detailInsightMarkup = insightMarkup;
+          this._insightPanelCache = null;
+          this._ratingSeasonCache = null;
           insightChanged = true;
           anySectionChanged = true;
         }
@@ -449,6 +453,378 @@ export function createMetaDetailsScreenMethods08() {
             ${this.renderSeriesCastTrack("movie")}
           </section>
         `;
+    },
+    resetInsightPanelCache() {
+      this._insightPanelCache = null;
+      this._ratingSeasonCache = null;
+    },
+    renderInsightTabPanelMarkup(tab, isSeries, meta = this.meta) {
+      if (isSeries) {
+        if (tab === "ratings") {
+          return this.renderSeriesRatingsPanel();
+        }
+        if (tab === "collection") {
+          return this.renderPreviewRail(this.collectionItems, "series", "collection:series");
+        }
+        if (tab === "morelike") {
+          return `${this.renderPreviewRail(this.moreLikeThisItems, "series", "morelike:series")}${this.renderMoreLikeThisAttribution()}`;
+        }
+        if (tab === "trailer") {
+          return this.renderTrailerRail(resolveTrailerItems(meta), "series");
+        }
+        return this.renderSeriesCastTrack("series");
+      }
+      if (tab === "collection") {
+        return this.renderPreviewRail(this.collectionItems, "movie", "collection:movie");
+      }
+      if (tab === "morelike") {
+        return `${this.renderPreviewRail(this.moreLikeThisItems, "movie", "morelike:movie")}${this.renderMoreLikeThisAttribution()}`;
+      }
+      if (tab === "trailer") {
+        return this.renderTrailerRail(resolveTrailerItems(meta), "movie");
+      }
+      return this.renderSeriesCastTrack("movie");
+    },
+    getInsightTabDataSignature(tab, isSeries, meta = this.meta) {
+      const kind = isSeries ? "series" : "movie";
+      if (tab === "cast") {
+        return {
+          tab,
+          kind,
+          ref: this.castItems || null,
+          len: Array.isArray(this.castItems) ? this.castItems.length : 0
+        };
+      }
+      if (tab === "morelike") {
+        const railKey = `morelike:${kind}`;
+        return {
+          tab,
+          kind,
+          ref: this.moreLikeThisItems || null,
+          len: Array.isArray(this.moreLikeThisItems) ? this.moreLikeThisItems.length : 0,
+          source: String(this.moreLikeThisSource || ""),
+          shown: Number(this._railWindows?.[railKey]?.shown || 0),
+          itemType: String(this.params?.itemType || "")
+        };
+      }
+      if (tab === "collection") {
+        const railKey = `collection:${kind}`;
+        return {
+          tab,
+          kind,
+          ref: this.collectionItems || null,
+          len: Array.isArray(this.collectionItems) ? this.collectionItems.length : 0,
+          shown: Number(this._railWindows?.[railKey]?.shown || 0),
+          itemType: String(this.params?.itemType || "")
+        };
+      }
+      if (tab === "trailer") {
+        return {
+          tab,
+          kind,
+          trailersRef: meta?.trailers || null,
+          trailersLen: Array.isArray(meta?.trailers) ? meta.trailers.length : 0,
+          ytIdsRef: meta?.trailerYtIds || null,
+          ytIdsLen: Array.isArray(meta?.trailerYtIds) ? meta.trailerYtIds.length : 0
+        };
+      }
+      if (tab === "ratings") {
+        const visibility = String(LayoutPreferences.get().detailImdbRatingsVisibility || "");
+        return {
+          tab,
+          kind,
+          ratingsRef: this.seriesRatingsBySeason || null,
+          seasonCount: this.seriesRatingsBySeason ? Object.keys(this.seriesRatingsBySeason).length : 0,
+          selectedSeason: Number(this.selectedRatingSeason || 0),
+          visibility,
+          watchedSize: this.watchedEpisodeKeys?.size || 0,
+          enrichedSize: this.enrichedWatchedState?.size || 0,
+          forceMarkupCheck: visibility !== "" && visibility !== "all"
+        };
+      }
+      return { tab, kind };
+    },
+    isInsightTabSignatureEqual(a, b) {
+      if (!a || !b || a.forceMarkupCheck || b.forceMarkupCheck) {
+        return false;
+      }
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) {
+        return false;
+      }
+      return keysA.every((key) => a[key] === b[key]);
+    },
+    switchInsightTab(tab, options = {}) {
+      const meta = this.meta;
+      const isSeries = isSeriesDetailMeta(meta, this.episodes);
+      const allowed = isSeries ? ["cast", "ratings", "morelike", "trailer", "collection"] : ["cast", "morelike", "trailer", "collection"];
+      const nextTab = allowed.includes(tab) ? tab : "cast";
+      const prevTab = isSeries ? String(this.seriesInsightTab || "cast") : String(this.movieInsightTab || "cast");
+      if (nextTab === prevTab) {
+        return false;
+      }
+
+      if (isSeries) {
+        this.seriesInsightTab = nextTab;
+      } else {
+        this.movieInsightTab = nextTab;
+      }
+
+      const insightMount = this.container?.querySelector?.("#detailInsightSectionMount") || null;
+      const section = insightMount?.querySelector?.(".series-insight-section") || null;
+      const tabsBar = section?.querySelector?.(".series-insight-tabs") || null;
+
+      if (!section || !tabsBar || typeof document?.createElement !== "function") {
+        if (options.fallbackToSectionUpdate !== false) {
+          this.updateRenderedDetailSections(meta);
+        }
+        return false;
+      }
+
+      let cache = this._insightPanelCache;
+      if (!cache || cache.token !== this.detailLoadToken || cache.section !== section || cache.isSeries !== isSeries) {
+        cache = {
+          token: this.detailLoadToken,
+          isSeries,
+          section,
+          activeTab: prevTab,
+          panels: new Map()
+        };
+        this._insightPanelCache = cache;
+
+        const existingWrapper = document.createElement("div");
+        existingWrapper.className = "series-insight-panel";
+        existingWrapper.dataset.insightTab = prevTab;
+        let cursor = tabsBar.nextSibling;
+        while (cursor) {
+          const nextSibling = cursor.nextSibling;
+          existingWrapper.appendChild(cursor);
+          cursor = nextSibling;
+        }
+        section.appendChild(existingWrapper);
+        cache.panels.set(prevTab, {
+          wrapper: existingWrapper,
+          signature: this.getInsightTabDataSignature(prevTab, isSeries, meta),
+          markup: null,
+          fullMarkup: this._detailInsightMarkup || null,
+          scrollLeftByKey: {}
+        });
+      }
+
+      const prevEntry = cache.panels.get(prevTab) || null;
+      if (prevEntry?.wrapper) {
+        prevEntry.scrollLeftByKey = {};
+        const tracks = Array.from(prevEntry.wrapper.querySelectorAll?.("[data-scroll-key]") || []);
+        tracks.forEach((track) => {
+          const key = String(track?.dataset?.scrollKey || "");
+          if (key) {
+            const left = Number(track.scrollLeft || 0);
+            prevEntry.scrollLeftByKey[key] = left;
+            if (this.restoredTrackScrollLeftByKey && typeof this.restoredTrackScrollLeftByKey === "object") {
+              this.restoredTrackScrollLeftByKey[key] = left;
+            }
+          }
+        });
+      }
+
+      const tabButtons = Array.from(tabsBar.querySelectorAll?.(".series-insight-tab") || []);
+      tabButtons.forEach((btn) => {
+        const btnTab = String(btn?.dataset?.tab || "");
+        btn.classList?.toggle?.("selected", btnTab === nextTab);
+      });
+      if (!isSeries) {
+        section.classList?.toggle?.("movie-cast-section", nextTab === "cast");
+      }
+
+      const nextSignature = this.getInsightTabDataSignature(nextTab, isSeries, meta);
+      let nextEntry = cache.panels.get(nextTab) || null;
+      const signatureMatches = Boolean(nextEntry && this.isInsightTabSignatureEqual(nextEntry.signature, nextSignature));
+      let populatedNewPanel = false;
+
+      if (!signatureMatches) {
+        const nextMarkup = this.renderInsightTabPanelMarkup(nextTab, isSeries, meta);
+        if (nextEntry && nextEntry.markup === nextMarkup) {
+          nextEntry.signature = nextSignature;
+        } else {
+          const wrapper = nextEntry?.wrapper || document.createElement("div");
+          wrapper.className = "series-insight-panel";
+          wrapper.dataset.insightTab = nextTab;
+          wrapper.innerHTML = nextMarkup;
+          const panelFocusables = Array.from(wrapper.querySelectorAll?.(".focusable") || []);
+          panelFocusables.forEach((node) => {
+            if (node && typeof node === "object" && node.tabIndex !== 0) {
+              node.tabIndex = 0;
+            }
+          });
+          nextEntry = {
+            wrapper,
+            signature: nextSignature,
+            markup: nextMarkup,
+            fullMarkup: null,
+            scrollLeftByKey: nextEntry?.scrollLeftByKey || {}
+          };
+          cache.panels.set(nextTab, nextEntry);
+          populatedNewPanel = true;
+          if (nextTab === "ratings") {
+            this._ratingSeasonCache = null;
+          }
+        }
+      }
+
+      if (prevEntry?.wrapper && prevEntry.wrapper !== nextEntry.wrapper && prevEntry.wrapper.parentNode === section) {
+        section.removeChild(prevEntry.wrapper);
+      }
+      if (nextEntry.wrapper.parentNode !== section) {
+        section.appendChild(nextEntry.wrapper);
+      }
+
+      const savedScroll = nextEntry.scrollLeftByKey || {};
+      if (Object.keys(savedScroll).length) {
+        const nextTracks = Array.from(nextEntry.wrapper.querySelectorAll?.("[data-scroll-key]") || []);
+        nextTracks.forEach((track) => {
+          const key = String(track?.dataset?.scrollKey || "");
+          if (key && Object.prototype.hasOwnProperty.call(savedScroll, key)) {
+            track.scrollLeft = Number(savedScroll[key] || 0);
+          }
+        });
+      }
+
+      cache.activeTab = nextTab;
+      this._detailFocusListCache = null;
+
+      if (nextEntry.fullMarkup == null) {
+        const fullMarkup = isSeries
+          ? typeof this.renderSeriesInsightSection === "function"
+            ? this.renderSeriesInsightSection()
+            : null
+          : typeof this.renderMovieInsightSection === "function"
+            ? this.renderMovieInsightSection(meta)
+            : null;
+        nextEntry.fullMarkup = fullMarkup;
+      }
+      if (nextEntry.fullMarkup != null) {
+        this._detailInsightMarkup = nextEntry.fullMarkup;
+      }
+
+      if (populatedNewPanel && (nextTab === "morelike" || nextTab === "collection")) {
+        void this.refreshPreviewWatchedBadges?.();
+      }
+
+      return true;
+    },
+    switchRatingSeason(season, options = {}) {
+      const nextSeason = Number(season || 0);
+      const prevSeason = Number(this.selectedRatingSeason || 0);
+      if (!(nextSeason > 0) || nextSeason === prevSeason) {
+        return false;
+      }
+      this.selectedRatingSeason = nextSeason;
+
+      const insightMount = this.container?.querySelector?.("#detailInsightSectionMount") || null;
+      const section = insightMount?.querySelector?.(".series-insight-section") || null;
+      const seasonsBar = section?.querySelector?.(".series-rating-seasons") || null;
+      const summaryNode = section?.querySelector?.(".series-rating-summary") || null;
+      const gridNode = section?.querySelector?.(".series-episode-ratings-grid") || null;
+
+      if (!section || !seasonsBar || !summaryNode || !gridNode || !gridNode.parentNode || typeof document?.createElement !== "function") {
+        if (options.fallbackToSectionUpdate !== false) {
+          this.updateRenderedDetailSections(this.meta, { selector: `.series-rating-season[data-season="${nextSeason}"]` });
+        }
+        return false;
+      }
+
+      const seasonButtons = Array.from(seasonsBar.querySelectorAll?.(".series-rating-season") || []);
+      seasonButtons.forEach((btn) => {
+        btn.classList?.toggle?.("selected", Number(btn?.dataset?.season || 0) === nextSeason);
+      });
+
+      const visibility = String(LayoutPreferences.get().detailImdbRatingsVisibility || "");
+      const allowGridCache = visibility === "" || visibility === "all";
+      const ratingsRef = this.seriesRatingsBySeason || null;
+      let ratingCache = this._ratingSeasonCache;
+      if (
+        !allowGridCache ||
+        !ratingCache ||
+        ratingCache.token !== this.detailLoadToken ||
+        ratingCache.section !== section ||
+        ratingCache.ratingsRef !== ratingsRef ||
+        ratingCache.visibility !== visibility
+      ) {
+        ratingCache = {
+          token: this.detailLoadToken,
+          section,
+          ratingsRef,
+          visibility,
+          grids: new Map()
+        };
+        this._ratingSeasonCache = allowGridCache ? ratingCache : null;
+      }
+
+      if (allowGridCache && prevSeason > 0 && !ratingCache.grids.has(prevSeason)) {
+        ratingCache.grids.set(prevSeason, {
+          summaryText: summaryNode.textContent || "",
+          gridEl: gridNode,
+          fullMarkup: this._detailInsightMarkup || null
+        });
+      }
+
+      const cachedSeason = allowGridCache ? ratingCache.grids.get(nextSeason) || null : null;
+      let fullMarkup = null;
+      if (cachedSeason?.gridEl) {
+        summaryNode.textContent = cachedSeason.summaryText;
+        if (cachedSeason.gridEl !== gridNode) {
+          gridNode.parentNode.replaceChild(cachedSeason.gridEl, gridNode);
+        }
+        fullMarkup = cachedSeason.fullMarkup ?? null;
+      } else {
+        const temp = document.createElement("div");
+        temp.innerHTML = this.renderSeriesRatingsPanel();
+        const nextSummary = temp.querySelector?.(".series-rating-summary") || null;
+        const nextGrid = temp.querySelector?.(".series-episode-ratings-grid") || null;
+        if (!nextSummary || !nextGrid) {
+          if (options.fallbackToSectionUpdate !== false) {
+            this.updateRenderedDetailSections(this.meta, { selector: `.series-rating-season[data-season="${nextSeason}"]` });
+          }
+          return false;
+        }
+        const gridFocusables = Array.from(nextGrid.querySelectorAll?.(".focusable") || []);
+        gridFocusables.forEach((node) => {
+          if (node && typeof node === "object" && node.tabIndex !== 0) {
+            node.tabIndex = 0;
+          }
+        });
+        summaryNode.textContent = nextSummary.textContent || "";
+        gridNode.parentNode.replaceChild(nextGrid, gridNode);
+        fullMarkup = typeof this.renderSeriesInsightSection === "function" ? this.renderSeriesInsightSection() : null;
+        if (allowGridCache) {
+          ratingCache.grids.set(nextSeason, {
+            summaryText: summaryNode.textContent,
+            gridEl: nextGrid,
+            fullMarkup
+          });
+        }
+      }
+
+      this._detailFocusListCache = null;
+
+      if (fullMarkup == null && typeof this.renderSeriesInsightSection === "function") {
+        fullMarkup = this.renderSeriesInsightSection();
+        if (cachedSeason) {
+          cachedSeason.fullMarkup = fullMarkup;
+        }
+      }
+      if (fullMarkup != null) {
+        this._detailInsightMarkup = fullMarkup;
+      }
+      const ratingsEntry = this._insightPanelCache?.panels?.get?.("ratings") || null;
+      if (ratingsEntry) {
+        ratingsEntry.signature = this.getInsightTabDataSignature("ratings", true, this.meta);
+        ratingsEntry.markup = null;
+        ratingsEntry.fullMarkup = fullMarkup;
+      }
+
+      return true;
     }
   };
 }

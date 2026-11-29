@@ -808,7 +808,7 @@ test("homeRowWindow caches .home-track via WeakMap, preserves scrolled offsets, 
   h.rowWindow.destroy();
 });
 
-test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no redundant ensureReady) and uses 850ms TV collection focusGifUrl dwell", async () => {
+test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no redundant ensureReady) and uses adaptive 380ms/850ms TV collection focusGifUrl dwell", async () => {
   const source18 = (
     await readFile(new URL("./homeScreenMethods-18-focus-node.js", import.meta.url), "utf8")
   )
@@ -816,6 +816,7 @@ test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no red
     .replace(/^import [^;]+;$/gm, "")
     .replace(/^export /gm, "");
 
+  let fakeNow = 5000;
   let nextTimerId = 1;
   const timers = new Map();
   let isTizen = true;
@@ -823,6 +824,7 @@ test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no red
   const ops = [];
 
   const ctx18 = vm.createContext({
+    Date: { now: () => fakeNow },
     createHomeRowWindow: () => ({}),
     isHomeRowWindowSupported: () => false,
     supportsHomeGridRowWindow: () => false,
@@ -956,9 +958,9 @@ test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no red
     scheduleFocusedPosterFlow() {}
   });
 
-  // 1. Stepping down onto Action: scrollLeft read BEFORE focusSection and .focused writes,
-  // zero redundant ensureReady calls, and 850ms TV collection GIF dwell delay.
-  screen.focusNode(row0.card, row1.card, "down");
+  // 1. Single isolated move onto Action: scrollLeft read BEFORE focusSection and .focused writes,
+  // zero redundant ensureReady calls, and snappy 380ms TV collection GIF dwell delay.
+  screen.focusNode(row0.card, row1.card, "down", { repeat: false });
   assert.deepEqual(ensureReadyCalls, [], "focusNode must not redundantly call ensureReady");
   assert.deepEqual(focusSectionCalls, ["section-action"]);
   assert.ok(
@@ -968,15 +970,21 @@ test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no red
   assert.equal(timers.size, 1);
   assert.equal(
     Array.from(timers.values())[0].delay,
-    850,
-    "TV runtime must use 850ms dwell delay for collection focusGifUrl"
+    380,
+    "TV runtime single isolated focus move must keep snappy 380ms dwell delay"
   );
 
-  // 2. Stepping past Action (< 850ms, e.g. 750ms vertical stepping) onto Cartoon cancels Action's timer.
-  screen.focusNode(row1.card, row2.card, "down");
+  // 2. Consecutive browsing (< 1200ms gap, e.g. 750ms vertical stepping) onto Cartoon cancels
+  // Action's timer and upgrades to the 850ms TV dwell delay so passing rows never decode WebP.
+  fakeNow += 750;
+  screen.focusNode(row1.card, row2.card, "down", { repeat: false });
   assert.equal(hydratedGifs.length, 0, "passed collection row must not fire animated WebP");
   assert.equal(timers.size, 1);
-  assert.equal(Array.from(timers.values())[0].delay, 850);
+  assert.equal(
+    Array.from(timers.values())[0].delay,
+    850,
+    "consecutive TV browsing (< 1200ms) must use 850ms dwell delay"
+  );
 
   // Pausing >= 850ms on Cartoon hydrates Cartoon's animated WebP cleanly.
   const entries = Array.from(timers.values());
@@ -984,10 +992,63 @@ test("focusNode reads track.scrollLeft before homeRowWindow.focusSection (no red
   entries.forEach((entry) => entry.fn());
   assert.deepEqual(hydratedGifs, [{ id: "cartoon", active: true }]);
 
-  // 3. Non-TV bounded fallback preserves the 380ms delay.
+  // 3. After >= 1200ms quiet, a single isolated move returns to 380ms.
+  fakeNow += 1200;
+  screen.focusNode(row2.card, row1.card, "up", { repeat: false });
+  assert.equal(timers.size, 1);
+  assert.equal(
+    Array.from(timers.values())[0].delay,
+    380,
+    "isolated TV move after >= 1200ms pause must return to 380ms dwell"
+  );
+  timers.clear();
+
+  // 4. Held-key repeat uses 850ms even after >= 1200ms pause.
+  fakeNow += 1500;
+  screen.focusNode(row1.card, row2.card, "down", { repeat: true });
+  assert.equal(timers.size, 1);
+  assert.equal(
+    Array.from(timers.values())[0].delay,
+    850,
+    "repeat: true TV move must use 850ms dwell delay"
+  );
+  timers.clear();
+
+  // 5. FolderDetailScreen prototype isolation: first isolated move on an inheriting
+  // FolderDetailScreen MUST NOT inherit HomeScreen.lastHomeFocusMoveAt!
+  const folderRow0 = makeRowCard("folder-0", 0, true);
+  const folderRow1 = makeRowCard("folder-1", 1, true);
+  let folderFocus = folderRow0.card;
+  const folderScreen = Object.assign(Object.create(screen), {
+    collectionFocusGifTimer: null,
+    collectionFocusGifRaf: 0,
+    getCurrentFocusedNode: () => folderFocus,
+    setCurrentFocusedNode(node) {
+      folderFocus = node;
+    }
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(folderScreen, "lastHomeFocusMoveAt"), false);
+  folderScreen.focusNode(folderRow0.card, folderRow1.card, "down", { repeat: false });
+  assert.equal(
+    Array.from(timers.values())[0].delay,
+    380,
+    "FolderDetailScreen first isolated move must use 380ms, isolated from HomeScreen.lastHomeFocusMoveAt"
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(folderScreen, "lastHomeFocusMoveAt"), true);
+  fakeNow += 500;
+  folderScreen.focusNode(folderRow1.card, folderRow0.card, "up", { repeat: false });
+  assert.equal(
+    Array.from(timers.values())[0].delay,
+    850,
+    "FolderDetailScreen consecutive browsing (< 1200ms) upgrades to 850ms on its own state"
+  );
+  timers.clear();
+
+  // 6. Non-TV bounded fallback preserves the 380ms delay even on consecutive moves.
   isTizen = false;
   isTvRuntime = false;
-  screen.focusNode(row2.card, row1.card, "up");
+  fakeNow += 400;
+  screen.focusNode(row2.card, row1.card, "up", { repeat: false });
   assert.equal(timers.size, 1);
   assert.equal(Array.from(timers.values())[0].delay, 380);
 });

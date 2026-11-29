@@ -1,6 +1,7 @@
 import * as internals from "./homeScreenContext.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
 import { isVetroDirectTrailerEnabledAndConfigured, wasVetroTrailerUnavailable } from "../../../core/detail/vetroTrailerResolver.js";
+import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 
 // YouTube draws its own startup chrome (title, share, transport controls) even
 // with controls=0 and only hides it a few seconds after playback starts. Keep
@@ -10,6 +11,86 @@ const YOUTUBE_TRAILER_CHROME_SETTLE_MS = 4500;
 // The raw fallback embed has no API signal: its window starts at the iframe
 // load state, which arrives before the player paints.
 const YOUTUBE_FALLBACK_CHROME_SETTLE_MS = 5000;
+// When Vetro Shard explicitly returns HTTP 422, wait until input has been quiet
+// for >= 2000ms and camera scroll has stopped before mounting the heavier
+// YouTube iframe fallback on Home/FolderDetail inline previews.
+const VETRO_UNAVAILABLE_YOUTUBE_FALLBACK_QUIET_MS = 2000;
+const VETRO_UNAVAILABLE_YOUTUBE_FALLBACK_POLL_MS = 200;
+
+function isTrailerCameraScrolling(screen) {
+  if (typeof isHomeCameraScrolling === "function" && isHomeCameraScrolling()) {
+    return true;
+  }
+  if (Number(globalThis?.__nuvioActiveCameraScrollCount || 0) > 0) {
+    return true;
+  }
+  if (screen?.modernVerticalFastScrollState) {
+    return true;
+  }
+  if (typeof screen?.isModernHydrationScrollActive === "function" && screen.isModernHydrationScrollActive()) {
+    return true;
+  }
+  if (typeof screen?.isModernVerticalScrollActive === "function" && screen.isModernVerticalScrollActive()) {
+    return true;
+  }
+  return false;
+}
+
+function getOwnPendingDeferredTrailerMounts(screen, { create = false } = {}) {
+  if (!screen) {
+    return null;
+  }
+  const hasOwn = Object.prototype.hasOwnProperty.call(screen, "pendingDeferredTrailerMounts");
+  if (hasOwn && screen.pendingDeferredTrailerMounts instanceof Map) {
+    return screen.pendingDeferredTrailerMounts;
+  }
+  if (!create) {
+    return null;
+  }
+  const map = new Map();
+  screen.pendingDeferredTrailerMounts = map;
+  return map;
+}
+
+function cancelDeferredTrailerMountEntry(screen, container) {
+  if (!screen || !container) {
+    return false;
+  }
+  const pendingMap = getOwnPendingDeferredTrailerMounts(screen);
+  const entry = pendingMap?.get(container);
+  if (!entry) {
+    return false;
+  }
+  entry.cancelled = true;
+  if (entry.timerId && typeof clearTimeout === "function") {
+    clearTimeout(entry.timerId);
+  }
+  entry.timerId = 0;
+  pendingMap.delete(container);
+  if (!container.firstElementChild && !container.classList?.contains?.("is-active")) {
+    screen.mountedHomeTrailerLayers?.delete(container);
+  }
+  return true;
+}
+
+function cancelAllDeferredTrailerMountEntries(screen) {
+  const pendingMap = getOwnPendingDeferredTrailerMounts(screen);
+  if (!pendingMap || pendingMap.size === 0) {
+    return;
+  }
+  const entries = Array.from(pendingMap.entries());
+  pendingMap.clear();
+  entries.forEach(([container, entry]) => {
+    entry.cancelled = true;
+    if (entry.timerId && typeof clearTimeout === "function") {
+      clearTimeout(entry.timerId);
+    }
+    entry.timerId = 0;
+    if (container && !container.firstElementChild && !container.classList?.contains?.("is-active")) {
+      screen.mountedHomeTrailerLayers?.delete(container);
+    }
+  });
+}
 
 function setTrailerFrameMuted(frame, muted) {
   try {
@@ -57,10 +138,17 @@ export function createHomeScreenMethods13() {
   } = internals;
 
   return {
+    cancelDeferredTrailerMount(container) {
+      return cancelDeferredTrailerMountEntry(this, container);
+    },
+    cancelPendingDeferredTrailerMounts() {
+      cancelAllDeferredTrailerMountEntries(this);
+    },
     mountTrailerLayer(container, source, onReady = null) {
       if (!container || !source) {
         return;
       }
+      cancelDeferredTrailerMountEntry(this, container);
       this.cancelTrailerLayerCleanup?.(container);
       const pendingHide = this.homeTrailerLayerHideTimers?.get?.(container);
       if (pendingHide) {
@@ -101,6 +189,109 @@ export function createHomeScreenMethods13() {
       }
       this.clearTrailerLayer(container);
       if (source.kind === "youtube" && source.embedUrl) {
+        const deferQuietMs = Math.max(0, Number(source.deferYoutubeFallbackQuietMs || 0));
+        if (deferQuietMs > 0 && typeof setTimeout === "function") {
+          const getOwnLastInputAt = () =>
+            Object.prototype.hasOwnProperty.call(this, "lastHomeInputAt") ? Number(this.lastHomeInputAt || 0) : 0;
+          const isQuietNow = () => {
+            if (isTrailerCameraScrolling(this)) {
+              return false;
+            }
+            const lastInputAt = getOwnLastInputAt();
+            if (lastInputAt <= 0) {
+              return true;
+            }
+            return Date.now() - lastInputAt >= deferQuietMs;
+          };
+          if (!isQuietNow()) {
+            const pendingMap = getOwnPendingDeferredTrailerMounts(this, { create: true });
+            const capturedFlowToken = Number(this.focusedPosterFlowToken || 0);
+            const capturedHomeLoadToken = Number(this.homeLoadToken || 0);
+            const capturedFolderLoadToken = Number(this.folderLoadToken || 0);
+            const capturedFocusedNode = typeof this.getCurrentFocusedNode === "function" ? this.getCurrentFocusedNode() : null;
+            const posterCard = container.closest?.(".home-poster-card") || null;
+            // Track container in mountedHomeTrailerLayers so clearTrailerLayer(container)
+            // or clearHomeTrailerLayers() immediately invalidates this deferred mount.
+            (this.mountedHomeTrailerLayers ||= new Set()).add(container);
+            const entry = {
+              timerId: 0,
+              cancelled: false
+            };
+            const isCancelled = () => {
+              if (entry.cancelled || pendingMap.get(container) !== entry) {
+                return true;
+              }
+              if (this.mountedHomeTrailerLayers && !this.mountedHomeTrailerLayers.has(container)) {
+                return true;
+              }
+              if (this.homeDomPreserved) {
+                return true;
+              }
+              if (container.isConnected === false) {
+                return true;
+              }
+              if (Number(this.focusedPosterFlowToken || 0) !== capturedFlowToken) {
+                return true;
+              }
+              if (Number(this.homeLoadToken || 0) !== capturedHomeLoadToken) {
+                return true;
+              }
+              if (Number(this.folderLoadToken || 0) !== capturedFolderLoadToken) {
+                return true;
+              }
+              if (posterCard && (posterCard.isConnected === false || !posterCard.classList?.contains?.("focused"))) {
+                return true;
+              }
+              if (capturedFocusedNode) {
+                const liveFocused = typeof this.getCurrentFocusedNode === "function" ? this.getCurrentFocusedNode() : null;
+                if (
+                  liveFocused !== capturedFocusedNode ||
+                  capturedFocusedNode.isConnected === false ||
+                  (capturedFocusedNode.classList && !capturedFocusedNode.classList.contains("focused"))
+                ) {
+                  return true;
+                }
+              }
+              return false;
+            };
+            const computeDelayMs = () => {
+              if (isTrailerCameraScrolling(this)) {
+                return VETRO_UNAVAILABLE_YOUTUBE_FALLBACK_POLL_MS;
+              }
+              const lastInputAt = getOwnLastInputAt();
+              const remaining = lastInputAt > 0 ? deferQuietMs - (Date.now() - lastInputAt) : 0;
+              return Math.min(deferQuietMs, Math.max(20, remaining));
+            };
+            const pollQuiet = () => {
+              entry.timerId = 0;
+              if (isCancelled()) {
+                if (pendingMap.get(container) === entry) {
+                  pendingMap.delete(container);
+                }
+                if (!container.firstElementChild && !container.classList?.contains?.("is-active")) {
+                  this.mountedHomeTrailerLayers?.delete(container);
+                }
+                return;
+              }
+              if (!isQuietNow()) {
+                entry.timerId = setTimeout(pollQuiet, computeDelayMs());
+                return;
+              }
+              pendingMap.delete(container);
+              this.mountTrailerLayer(
+                container,
+                {
+                  ...source,
+                  deferYoutubeFallbackQuietMs: 0
+                },
+                onReady
+              );
+            };
+            pendingMap.set(container, entry);
+            entry.timerId = setTimeout(pollQuiet, computeDelayMs());
+            return;
+          }
+        }
         const frame = document.createElement("iframe");
         frame.className = "home-inline-trailer-frame";
         frame.dataset.trailerSrc = source.embedUrl;
@@ -464,6 +655,7 @@ export function createHomeScreenMethods13() {
         target.classList.remove("is-expanded", "is-trailer-active", "is-expanded-backdrop-ready");
         expandedSet?.delete(target);
         const trailerLayer = target.querySelector(".home-poster-trailer-layer");
+        cancelDeferredTrailerMountEntry(this, trailerLayer);
         // Tearing down a YouTube frame blocks the main thread for ~0.4s on TVs;
         // pause and hide now, destroy after the collapse/sidebar animation.
         this.scheduleTrailerLayerCleanup(trailerLayer);
@@ -484,6 +676,10 @@ export function createHomeScreenMethods13() {
       });
       if (!preserveHeroMedia) {
         const heroLayer = this.container?.querySelector(".home-hero-trailer-layer");
+        cancelDeferredTrailerMountEntry(this, heroLayer);
+        if (!excludeNode) {
+          cancelAllDeferredTrailerMountEntries(this);
+        }
         this.scheduleTrailerLayerCleanup(heroLayer);
         this.setHeroTrailerActive(false);
         this.heroTrailerPlaybackState = null;
@@ -600,11 +796,21 @@ export function createHomeScreenMethods13() {
           const checkVetroActive =
             typeof isVetroDirectTrailerEnabledAndConfigured === "function" ? isVetroDirectTrailerEnabledAndConfigured : null;
           // When the local Vetro Shard is enabled/reachable and explicitly returned
-          // HTTP 422 (restricted/unavailable video), skip mounting the heavy YouTube
-          // iframe during Home/FolderDetail background hover previews to avoid
-          // freezing the main thread while browsing. Detail keeps explicit fallback.
+          // HTTP 422 (restricted/unavailable video), keep full YouTube fallback
+          // coverage on Home/FolderDetail inline previews, but defer mounting the
+          // heavy YouTube iframe until input is quiet for >= 2000ms and camera
+          // scrolling has stopped. Disabled/unreachable Vetro and Detail keep
+          // immediate fallback unchanged.
           if (checkVetroUnavailable?.(youtubeSource.ytId) && (checkVetroActive ? checkVetroActive() : true)) {
-            return null;
+            const fallbackSource = apiResolved?.kind === "youtube" ? apiResolved : youtubeSource;
+            if (!fallbackSource) {
+              return null;
+            }
+            return {
+              ...fallbackSource,
+              vetroUnavailableFallback: true,
+              deferYoutubeFallbackQuietMs: VETRO_UNAVAILABLE_YOUTUBE_FALLBACK_QUIET_MS
+            };
           }
         }
         return apiResolved;

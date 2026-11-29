@@ -432,6 +432,15 @@ export function createMetaDetailsScreenMethods16() {
       }
       windowState.shown = nextShown;
       track.insertAdjacentHTML("beforeend", html);
+      const activeInsightTab = this._insightPanelCache?.activeTab;
+      const activeInsightEntry = activeInsightTab ? this._insightPanelCache?.panels?.get?.(activeInsightTab) : null;
+      if (activeInsightEntry?.wrapper?.contains?.(track)) {
+        if (activeInsightEntry.signature && typeof activeInsightEntry.signature === "object" && "shown" in activeInsightEntry.signature) {
+          activeInsightEntry.signature.shown = nextShown;
+        }
+        activeInsightEntry.markup = null;
+        activeInsightEntry.fullMarkup = null;
+      }
       void this.refreshPreviewWatchedBadges();
       return true;
     },
@@ -672,60 +681,31 @@ export function createMetaDetailsScreenMethods16() {
             if (!tab) {
               return;
             }
-            const applyInsightTab = () => {
-              if (isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.seriesInsightTab) {
-                this.seriesInsightTab = ["cast", "ratings", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
-                this.updateRenderedDetailSections(this.meta);
-                return;
-              }
-              if (!isSeriesDetailMeta(this.meta, this.episodes) && tab !== this.movieInsightTab) {
-                this.movieInsightTab = ["cast", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
-                this.updateRenderedDetailSections(this.meta);
-              }
-            };
             const isChanged = isSeriesDetailMeta(this.meta, this.episodes) ? tab !== this.seriesInsightTab : tab !== this.movieInsightTab;
             if (!isChanged) {
               return;
             }
-            if (shouldDeferFocusSwitch()) {
-              const token = this.detailLoadToken;
-              this.seasonSwitchTimer = setTimeout(() => {
-                this.seasonSwitchTimer = null;
-                if (token !== this.detailLoadToken || Router.getCurrent?.() !== "detail") {
-                  return;
-                }
-                const live = this.container?.querySelector(".series-insight-tab.focusable.focused") || null;
-                if (String(live?.dataset?.tab || "") === tab) {
-                  applyInsightTab();
-                }
-              }, 220);
+            if (typeof this.switchInsightTab === "function") {
+              this.switchInsightTab(tab);
               return;
             }
-            applyInsightTab();
+            if (isSeriesDetailMeta(this.meta, this.episodes)) {
+              this.seriesInsightTab = ["cast", "ratings", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
+            } else {
+              this.movieInsightTab = ["cast", "morelike", "trailer", "collection"].includes(tab) ? tab : "cast";
+            }
+            this.updateRenderedDetailSections(this.meta);
             return;
           }
           if (target.matches(".series-rating-season.focusable")) {
             const season = Number(target.dataset.season || 0);
             if (season > 0 && season !== this.selectedRatingSeason) {
-              const applyRatingSeason = () => {
-                this.selectedRatingSeason = season;
-                this.updateRenderedDetailSections(this.meta, { selector: `.series-rating-season[data-season="${season}"]` });
-              };
-              if (shouldDeferFocusSwitch()) {
-                const token = this.detailLoadToken;
-                this.seasonSwitchTimer = setTimeout(() => {
-                  this.seasonSwitchTimer = null;
-                  if (token !== this.detailLoadToken || Router.getCurrent?.() !== "detail") {
-                    return;
-                  }
-                  const live = this.container?.querySelector(".series-rating-season.focusable.focused") || null;
-                  if (Number(live?.dataset?.season ?? -1) === season && season !== this.selectedRatingSeason) {
-                    applyRatingSeason();
-                  }
-                }, 220);
+              if (typeof this.switchRatingSeason === "function") {
+                this.switchRatingSeason(season);
                 return;
               }
-              applyRatingSeason();
+              this.selectedRatingSeason = season;
+              this.updateRenderedDetailSections(this.meta, { selector: `.series-rating-season[data-season="${season}"]` });
             }
           }
         };

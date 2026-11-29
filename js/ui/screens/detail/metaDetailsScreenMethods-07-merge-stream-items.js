@@ -78,6 +78,8 @@ export function createMetaDetailsScreenMethods07() {
       }
       this._pendingSectionsMeta = null;
       this._pendingSectionsFocusRestore = null;
+      this._insightPanelCache = null;
+      this._ratingSeasonCache = null;
       if (focusRestore !== undefined) {
         this.pendingFocusRestore = focusRestore;
       } else if (!this.pendingFocusRestore) {
@@ -198,6 +200,8 @@ export function createMetaDetailsScreenMethods07() {
       this._detailInsightMarkup = insightMarkup;
       this._detailCommentsMarkup = commentsMarkup;
       this._detailCompanyMarkup = companyMarkup;
+      this._insightPanelCache = null;
+      this._ratingSeasonCache = null;
       this.bindDetailChrome();
       this.scheduleEpisodeVirtualizationSync(this.getRememberedEpisodeIndex());
     },
