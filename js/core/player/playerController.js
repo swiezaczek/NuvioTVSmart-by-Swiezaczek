@@ -270,10 +270,6 @@ function resolveWebOsSubtitleFontSizeLevel(value) {
 export const PlayerController = {
   video: null,
   isPlaying: false,
-  playbackBuffering: false,
-  playbackPaused: false,
-  suppressedNativePauseEvents: 0,
-  suppressedUnpausedNativePause: false,
   currentItemId: null,
   currentItemType: null,
   currentImdbId: null,

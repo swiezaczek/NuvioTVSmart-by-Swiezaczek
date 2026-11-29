@@ -36,23 +36,11 @@ export function createPlayerControllerMethods02() {
         WebOSPlayerExtensions.stopPlaybackKeepAwake();
       }
     },
-    isPlaybackBuffering() {
-      if (!this.playbackSessionActive || this.isPlaybackEnded() || this.playbackPaused) {
-        return false;
-      }
-      return Boolean(
-        this.playbackBuffering || this.avplayBufferingStartedAt > 0 || this.startupAudioGateActive || this.tizenDtsAudioState?.preparing
-      );
-    },
     shouldKeepTizenPlaybackAwake() {
       const hidden = Boolean(globalThis.document?.hidden || globalThis.document?.visibilityState === "hidden");
-      return Boolean(
-        Platform.isTizen() &&
-        this.playbackSessionActive &&
-        !this.isPlaybackEnded() &&
-        !hidden &&
-        (this.isPlaying || this.isPlaybackBuffering())
-      );
+      // PlayerController keeps isPlaying true through AVPlay and native
+      // rebuffering, so this covers Android's `isPlaying || isBuffering`.
+      return Boolean(Platform.isTizen() && this.playbackSessionActive && this.isPlaying && !this.isPlaybackEnded() && !hidden);
     },
     syncTizenPlaybackKeepAwake() {
       if (!Platform.isTizen()) {
