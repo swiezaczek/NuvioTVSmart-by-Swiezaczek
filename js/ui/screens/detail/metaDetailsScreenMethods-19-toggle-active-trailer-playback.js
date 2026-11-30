@@ -2,7 +2,7 @@
 import * as internals from "./metaDetailsScreenContext.js";
 import { shouldContinueTrailerInBackgroundOnBack } from "../../../core/detail/trailerBackPolicy.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
-import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
+import { attachTrailerVideoSource, detachTrailerVideoSource, resolveTrailerManifestKind } from "../../../core/media/trailerVideoSource.js";
 import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
 
 export function createMetaDetailsScreenMethods19() {
@@ -60,6 +60,9 @@ export function createMetaDetailsScreenMethods19() {
         return;
       }
       const enabled = Boolean(this.trailerSubtitlesEnabled);
+      if (target.dataset) {
+        target.dataset.trailerSubtitlesEnabled = enabled ? "1" : "0";
+      }
       Array.from(tracks).forEach((track) => {
         try {
           track.mode = enabled ? "showing" : "disabled";
@@ -288,25 +291,26 @@ export function createMetaDetailsScreenMethods19() {
         try {
           mountedVideo.disableRemotePlayback = true;
         } catch (_) {}
-        try {
-          mountedVideo.volume = 0;
-        } catch (_) {}
       }
       if (this.trailerPlaybackMode === "manual") {
         focusWithoutScroll(this.trailerUiRefs?.overlay);
       }
+      const pendingSeek = Math.max(0, Number(this.trailerPendingSeekSeconds || 0));
+      this.trailerPendingSeekSeconds = 0;
+      this.trailerPendingRevealSeekSeconds = pendingSeek;
+      let handledSeekByStream = false;
       if (mountedVideo) {
         const domGeneration = this.trailerDomGeneration;
         const isVetroSource = Boolean(
-          this.trailerSource?.streamType ||
-            this.trailerSource?.fallbackYoutube ||
-            Array.isArray(this.trailerSource?.subtitles)
+          this.trailerSource?.streamType || this.trailerSource?.fallbackYoutube || Array.isArray(this.trailerSource?.subtitles)
         );
         if (isVetroSource && typeof attachTrailerVideoStream === "function") {
+          handledSeekByStream = true;
           if (typeof detachTrailerVideoSource === "function") {
             detachTrailerVideoSource(mountedVideo);
           }
           void attachTrailerVideoStream(mountedVideo, this.trailerSource, {
+            startTime: pendingSeek,
             captionsEnabled: Boolean(this.trailerSubtitlesEnabled),
             onFatalError: () => {
               if (!this.isTrailerPlaying || Number(this.trailerDomGeneration || 0) !== domGeneration) {
@@ -325,7 +329,8 @@ export function createMetaDetailsScreenMethods19() {
             destroyTrailerVideoStream(mountedVideo);
           }
           if (typeof attachTrailerVideoSource === "function") {
-            attachTrailerVideoSource(mountedVideo, String(this.trailerSource.url || ""));
+            handledSeekByStream = Boolean(resolveTrailerManifestKind(this.trailerSource.url));
+            attachTrailerVideoSource(mountedVideo, String(this.trailerSource.url || ""), { startTime: pendingSeek });
           } else {
             mountedVideo.setAttribute?.("src", String(this.trailerSource.url || ""));
           }
@@ -333,21 +338,16 @@ export function createMetaDetailsScreenMethods19() {
       }
       this.applyTrailerVideoSubtitleState(mountedVideo);
       this.bindTrailerVideoEvents(mountedVideo);
-      if (Number(this.trailerPendingSeekSeconds || 0) > 0) {
-        const pendingSeek = Number(this.trailerPendingSeekSeconds);
-        this.trailerPendingSeekSeconds = 0;
-        const video = mountedVideo;
-        if (video) {
-          const applySeek = () => {
-            try {
-              video.currentTime = pendingSeek;
-            } catch (_) {}
-          };
-          if (video.readyState >= 1) {
-            applySeek();
-          } else {
-            video.addEventListener("loadedmetadata", applySeek, { once: true });
-          }
+      if (pendingSeek > 0 && mountedVideo && !handledSeekByStream) {
+        const applySeek = () => {
+          try {
+            mountedVideo.currentTime = pendingSeek;
+          } catch (_) {}
+        };
+        if (mountedVideo.readyState >= 1) {
+          applySeek();
+        } else {
+          mountedVideo.addEventListener("loadedmetadata", applySeek, { once: true });
         }
       }
       if (this.trailerSource.streamType !== "dash" && this.trailerSource.streamType !== "hls") {

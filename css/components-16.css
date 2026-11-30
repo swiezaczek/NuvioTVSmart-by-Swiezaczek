@@ -275,6 +275,7 @@
 
 .home-screen-shell.home-layout-modern .home-hero-trailer-layer .home-inline-trailer-video {
   object-position: 50% 50%;
+  transform: none;
 }
 
 .home-screen-shell.home-layout-modern

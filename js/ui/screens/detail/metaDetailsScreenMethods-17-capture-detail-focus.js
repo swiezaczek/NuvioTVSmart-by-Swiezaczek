@@ -10,7 +10,8 @@ export function createMetaDetailsScreenMethods17() {
     DETAIL_SCROLL_MAX_FRAME_SECONDS,
     escapeSelectorValue,
     resolveVetroDirectTrailer,
-    detailTrailerCaptionOptions
+    detailTrailerCaptionOptions,
+    buildYoutubeEmbedUrl
   } = internals;
 
   return {
@@ -339,42 +340,48 @@ export function createMetaDetailsScreenMethods17() {
         this.trailerAutoplayTimer = null;
       }
       if (
-        !this.trailerSource ||
         this.isTrailerPlaying ||
         this.params?.autoOpenContinueWatching ||
         this.pendingEpisodeSelection ||
         this.pendingMovieSelection ||
-        this.shouldSuppressTrailerAutoplay() ||
-        !PlayerSettingsStore.get().trailerAutoplay
+        this.shouldSuppressTrailerAutoplay()
       ) {
         return;
       }
-      const handoff =
-        this.trailerHandoff &&
-        (!this.trailerSource?.ytId || !this.trailerHandoff.ytId || String(this.trailerHandoff.ytId) === String(this.trailerSource.ytId))
-          ? this.trailerHandoff
-          : null;
+      const handoff = this.trailerHandoff && (this.trailerHandoff.url || this.trailerHandoff.ytId) ? this.trailerHandoff : null;
       if (handoff) {
         const startAtSeconds = Math.max(0, Number(handoff.currentTime || 0));
         this.trailerHandoff = null;
         const hasDirectHandoffUrl = Boolean(handoff.url);
-        if (hasDirectHandoffUrl && this.trailerSource?.kind !== "video") {
+        if (hasDirectHandoffUrl) {
+          if (this.trailerSource?.kind !== "video" || this.trailerSource.url !== handoff.url) {
+            this.trailerSource = {
+              kind: "video",
+              streamType: handoff.streamType || "mp4",
+              url: handoff.url,
+              ytId: handoff.ytId || this.trailerSource?.ytId || "",
+              subtitles: Array.isArray(handoff.subtitles) ? handoff.subtitles : [],
+              fallbackYoutube: this.trailerSource?.kind === "youtube" ? this.trailerSource : null
+            };
+          }
+        } else if (handoff.ytId && (!this.trailerSource || String(this.trailerSource.ytId || "") !== String(handoff.ytId))) {
+          const embedUrl = typeof buildYoutubeEmbedUrl === "function" ? buildYoutubeEmbedUrl(handoff.ytId) : "";
           this.trailerSource = {
-            kind: "video",
-            streamType: handoff.streamType || "mp4",
-            url: handoff.url,
-            ytId: handoff.ytId || this.trailerSource?.ytId || "",
-            subtitles: Array.isArray(handoff.subtitles) ? handoff.subtitles : [],
-            fallbackYoutube: this.trailerSource?.kind === "youtube" ? this.trailerSource : null
+            kind: "youtube",
+            ytId: String(handoff.ytId),
+            embedUrl
           };
         }
         this.playTrailer({
           muted: handoff.muted === true,
           restart: true,
           initiatedByUser: false,
-          preserveSource: hasDirectHandoffUrl || this.trailerSource?.kind === "video",
+          preserveSource: true,
           startAtSeconds
         });
+        return;
+      }
+      if (!this.trailerSource || !PlayerSettingsStore.get().trailerAutoplay) {
         return;
       }
       if (this.trailerSource?.kind === "youtube" && this.trailerSource?.ytId && typeof resolveVetroDirectTrailer === "function") {
@@ -395,6 +402,10 @@ export function createMetaDetailsScreenMethods17() {
       if (this.trailerUnmuteFallbackTimer) {
         clearTimeout(this.trailerUnmuteFallbackTimer);
         this.trailerUnmuteFallbackTimer = null;
+      }
+      if (this.trailerRevealSeekFallbackTimer) {
+        clearTimeout(this.trailerRevealSeekFallbackTimer);
+        this.trailerRevealSeekFallbackTimer = null;
       }
       (this.trailerMediaListeners || []).forEach(({ target, eventName, handler }) => {
         target?.removeEventListener?.(eventName, handler);

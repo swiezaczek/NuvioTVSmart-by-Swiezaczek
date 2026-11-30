@@ -653,6 +653,7 @@ test("detail syncTrailerDom + bindTrailerVideoEvents starts <video> muted and un
     focusWithoutScroll: () => {},
     attachTrailerVideoSource: () => {},
     detachTrailerVideoSource: () => {},
+    resolveTrailerManifestKind: () => "",
     internals: {
       t: (_k, _p, fallback) => fallback,
       formatPlaybackTime: (s) => String(Math.floor(Number(s || 0))),
@@ -745,6 +746,7 @@ test("detail syncTrailerDom + bindTrailerVideoEvents starts <video> muted and un
   mockVideo.dispatchEvent("playing");
   assert.equal(screen.trailerVisualReady, true);
   assert.equal(mockVideo.muted, false, "detail <video> must unmute when markReady fires");
+  assert.equal(mockVideo.volume, 1, "detail <video> must keep volume=1 when unmuted");
   assert.equal(screen.trailerMuted, false);
 
   // Autoplay policy pause fallback on detail <video> unmute.

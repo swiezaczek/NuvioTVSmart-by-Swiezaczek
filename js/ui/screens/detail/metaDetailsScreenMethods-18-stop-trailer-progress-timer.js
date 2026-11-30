@@ -253,6 +253,8 @@ export function createMetaDetailsScreenMethods18() {
           revertToMuted();
         }
       };
+      let seekGuardTimedOut = false;
+      let seekGuardWaiting = false;
       const markReady = () => {
         if (!this.isTrailerPlaying || video.isConnected === false) {
           return;
@@ -264,6 +266,33 @@ export function createMetaDetailsScreenMethods18() {
             });
           }
           return;
+        }
+        const pendingRevealSeek = Number(this.trailerPendingRevealSeekSeconds || 0);
+        if (pendingRevealSeek > 1 && !seekGuardTimedOut && (video.seeking || Number(video.currentTime || 0) + 1.5 < pendingRevealSeek)) {
+          if (!seekGuardWaiting) {
+            seekGuardWaiting = true;
+            const resumeReveal = () => {
+              if (this.trailerRevealSeekFallbackTimer) {
+                clearTimeout(this.trailerRevealSeekFallbackTimer);
+                this.trailerRevealSeekFallbackTimer = null;
+              }
+              markReady();
+            };
+            video.addEventListener("seeked", resumeReveal, { once: true });
+            this.trailerMediaListeners.push({ target: video, eventName: "seeked", handler: resumeReveal });
+            clearTimeout(this.trailerRevealSeekFallbackTimer);
+            this.trailerRevealSeekFallbackTimer = setTimeout(() => {
+              seekGuardTimedOut = true;
+              this.trailerPendingRevealSeekSeconds = 0;
+              markReady();
+            }, 1200);
+          }
+          return;
+        }
+        this.trailerPendingRevealSeekSeconds = 0;
+        if (this.trailerRevealSeekFallbackTimer) {
+          clearTimeout(this.trailerRevealSeekFallbackTimer);
+          this.trailerRevealSeekFallbackTimer = null;
         }
         const wasReady = Boolean(this.trailerVisualReady);
         this.markTrailerVisualReady();

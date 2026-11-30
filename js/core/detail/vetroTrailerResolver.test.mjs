@@ -950,3 +950,31 @@ test("Detail screen trailer lifecycle preserves direct handoff, does not downgra
   assert.equal(postEnrich?.kind, "video");
   assert.equal(postEnrich?.ytId, "enrichedId11");
 });
+
+test("attachTrailerVideoStream omits default attribute and keeps tracks disabled when captionsEnabled is false", async () => {
+  resetGlobals();
+  const video = createMockElement("video");
+  await attachTrailerVideoStream(
+    video,
+    {
+      kind: "video",
+      streamType: "mp4",
+      url: "http://127.0.0.1:8102/trailer.mp4",
+      subtitles: [{ lang: "en", label: "English", url: "http://127.0.0.1:8102/en.vtt" }]
+    },
+    { captionsEnabled: false }
+  );
+
+  const tracks = video.querySelectorAll("track");
+  assert.equal(tracks.length, 1);
+  assert.notEqual(tracks[0].default, true);
+  assert.equal(video.textTracks[0].mode, "disabled");
+
+  // Simulate Chromium auto-enabling a track on loadedmetadata; listener must re-disable it.
+  video.textTracks[0].mode = "showing";
+  video.dispatchEvent("loadedmetadata");
+  assert.equal(video.textTracks[0].mode, "disabled");
+
+  destroyTrailerVideoStream(video);
+  resetGlobals();
+});

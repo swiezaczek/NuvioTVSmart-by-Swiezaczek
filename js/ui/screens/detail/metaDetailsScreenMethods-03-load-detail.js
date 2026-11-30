@@ -28,7 +28,8 @@ export function createMetaDetailsScreenMethods03() {
     withTimeout,
     addonRatingsBySeason,
     mergeSeasonRatings,
-    resolveTrailerSource
+    resolveTrailerSource,
+    buildYoutubeEmbedUrl
   } = internals;
 
   return {
@@ -188,10 +189,7 @@ export function createMetaDetailsScreenMethods03() {
       this.collectionName = "";
       this.streamItems = [];
       const baseTrailerSource = resolveTrailerSource(meta);
-      if (
-        this.trailerHandoff?.url &&
-        (!baseTrailerSource?.ytId || !this.trailerHandoff.ytId || String(this.trailerHandoff.ytId) === String(baseTrailerSource.ytId))
-      ) {
+      if (this.trailerHandoff?.url) {
         this.trailerSource = {
           kind: "video",
           streamType: this.trailerHandoff.streamType || "mp4",
@@ -199,6 +197,13 @@ export function createMetaDetailsScreenMethods03() {
           ytId: this.trailerHandoff.ytId || baseTrailerSource?.ytId || "",
           subtitles: Array.isArray(this.trailerHandoff.subtitles) ? this.trailerHandoff.subtitles : [],
           fallbackYoutube: baseTrailerSource?.kind === "youtube" ? baseTrailerSource : null
+        };
+      } else if (this.trailerHandoff?.ytId && String(baseTrailerSource?.ytId || "") !== String(this.trailerHandoff.ytId)) {
+        const embedUrl = typeof buildYoutubeEmbedUrl === "function" ? buildYoutubeEmbedUrl(this.trailerHandoff.ytId) : "";
+        this.trailerSource = {
+          kind: "youtube",
+          ytId: String(this.trailerHandoff.ytId),
+          embedUrl
         };
       } else {
         this.trailerSource = baseTrailerSource;
@@ -261,7 +266,7 @@ export function createMetaDetailsScreenMethods03() {
         this.resumeProgress = latestProgress && isWatchProgressInProgress(latestProgress) ? latestProgress : null;
         const currentProgressItemsForDetail = this.resumeProgress ? [this.resumeProgress, ...currentProgressItems] : currentProgressItems;
         this.buildEpisodeState(currentProgressItemsForDetail, currentWatchedItems, this.enrichedWatchedState);
-        if (!this.isTrailerPlaying && this.trailerSource?.kind !== "video") {
+        if (!this.isTrailerPlaying && !this.trailerHandoff && this.trailerSource?.kind !== "video") {
           this.trailerSource = resolveTrailerSource(this.meta);
         }
         if (!this.castItems.length) {

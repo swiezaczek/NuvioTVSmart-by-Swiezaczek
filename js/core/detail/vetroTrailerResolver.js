@@ -340,6 +340,29 @@ export function destroyTrailerVideoStream(video) {
 function attachSubtitleTracks(video, subtitles, captionsEnabled, trackElements) {
   const doc = video.ownerDocument || globalThis.document;
   const entries = Array.isArray(subtitles) ? subtitles : [];
+  const resolveDesiredEnabled = () => {
+    const flag = video.dataset?.trailerSubtitlesEnabled;
+    if (flag === "1") return true;
+    if (flag === "0") return false;
+    return Boolean(captionsEnabled);
+  };
+  const applyTrackModes = () => {
+    const desiredMode = resolveDesiredEnabled() ? "showing" : "disabled";
+    trackElements.forEach((trackEl) => {
+      if (trackEl?.track) {
+        try {
+          trackEl.track.mode = desiredMode;
+        } catch (_) {}
+      }
+    });
+    if (video.textTracks) {
+      try {
+        Array.from(video.textTracks).forEach((track) => {
+          track.mode = desiredMode;
+        });
+      } catch (_) {}
+    }
+  };
   if (doc?.createElement && typeof video.appendChild === "function") {
     entries.forEach((sub, index) => {
       const subUrl = String(sub?.url || sub?.src || "").trim();
@@ -351,26 +374,31 @@ function attachSubtitleTracks(video, subtitles, captionsEnabled, trackElements) 
       trackEl.srclang = String(sub.lang || sub.srclang || "en");
       trackEl.label = String(sub.label || sub.lang || sub.srclang || "Subtitles");
       trackEl.src = subUrl;
-      if (index === 0) {
+      if (Boolean(captionsEnabled) && index === 0) {
         trackEl.default = true;
         trackEl.setAttribute?.("default", "");
       }
       video.appendChild(trackEl);
       trackElements.push(trackEl);
-      if (trackEl.track) {
-        try {
-          trackEl.track.mode = captionsEnabled ? "showing" : "disabled";
-        } catch (_) {}
-      }
     });
   }
-  if (video.textTracks) {
-    try {
-      Array.from(video.textTracks).forEach((track) => {
-        track.mode = captionsEnabled ? "showing" : "disabled";
-      });
-    } catch (_) {}
+  applyTrackModes();
+  const cleanups = [];
+  if (typeof video.addEventListener === "function") {
+    video.addEventListener("loadedmetadata", applyTrackModes);
+    cleanups.push(() => video.removeEventListener?.("loadedmetadata", applyTrackModes));
   }
+  if (typeof video.textTracks?.addEventListener === "function") {
+    video.textTracks.addEventListener("addtrack", applyTrackModes);
+    cleanups.push(() => video.textTracks?.removeEventListener?.("addtrack", applyTrackModes));
+  }
+  return () => {
+    cleanups.forEach((fn) => {
+      try {
+        fn();
+      } catch (_) {}
+    });
+  };
 }
 
 /**
@@ -380,8 +408,10 @@ function attachSubtitleTracks(video, subtitles, captionsEnabled, trackElements) 
 export async function attachTrailerVideoStream(
   video,
   source,
-  { captionsEnabled = false, onFatalError = null } = {}
+  { captionsEnabled = false, onFatalError = null, startTime = 0 } = {}
 ) {
+  const normalizedStartTime =
+    Number.isFinite(Number(startTime)) && Number(startTime) > 0 ? Number(startTime) : 0;
   if (!video || !source?.url) {
     return () => {};
   }
@@ -442,6 +472,10 @@ export async function attachTrailerVideoStream(
       } catch (_) {}
     });
     state.trackElements = [];
+    if (typeof state.detachTrackListeners === "function") {
+      state.detachTrackListeners();
+      state.detachTrackListeners = null;
+    }
     try {
       video.querySelectorAll?.("track")?.forEach?.((track) => track.remove?.());
     } catch (_) {}
@@ -464,7 +498,12 @@ export async function attachTrailerVideoStream(
     video.disableRemotePlayback = true;
   } catch (_) {}
 
-  attachSubtitleTracks(video, source.subtitles, Boolean(captionsEnabled), state.trackElements);
+  state.detachTrackListeners = attachSubtitleTracks(
+    video,
+    source.subtitles,
+    Boolean(captionsEnabled),
+    state.trackElements
+  );
   video.addEventListener?.("error", onVideoError);
 
   const streamType = normalizeStreamType(source.streamType);
@@ -514,7 +553,11 @@ export async function attachTrailerVideoStream(
           video.play?.()?.catch?.(() => {});
         });
       }
-      player.initialize(video, streamUrl, Boolean(video.autoplay));
+      if (normalizedStartTime > 0) {
+        player.initialize(video, streamUrl, Boolean(video.autoplay), normalizedStartTime);
+      } else {
+        player.initialize(video, streamUrl, Boolean(video.autoplay));
+      }
     } catch (_) {
       triggerFatalError();
     }
@@ -531,7 +574,8 @@ export async function attachTrailerVideoStream(
       try {
         const hls = new Hls({
           enableWorker: true,
-          startLevel: -1
+          startLevel: -1,
+          ...(normalizedStartTime > 0 ? { startPosition: normalizedStartTime } : {})
         });
         state.hlsInstance = hls;
         let mediaRecoveryAttempts = 0;
@@ -561,7 +605,7 @@ export async function attachTrailerVideoStream(
               return;
             }
             try {
-              hls.startLoad?.();
+              hls.startLoad?.(normalizedStartTime > 0 ? normalizedStartTime : -1);
             } catch (_) {}
             if (video.autoplay) {
               const playPromise = video.play?.();
@@ -582,6 +626,18 @@ export async function attachTrailerVideoStream(
       video.canPlayType("application/vnd.apple.mpegurl")
     ) {
       video.src = streamUrl;
+      if (normalizedStartTime > 0) {
+        const applySeek = () => {
+          try {
+            video.currentTime = normalizedStartTime;
+          } catch (_) {}
+        };
+        if (video.readyState >= 1) {
+          applySeek();
+        } else {
+          video.addEventListener?.("loadedmetadata", applySeek, { once: true });
+        }
+      }
       try {
         video.load?.();
       } catch (_) {}
