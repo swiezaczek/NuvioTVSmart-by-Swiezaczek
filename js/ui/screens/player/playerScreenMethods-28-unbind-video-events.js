@@ -334,25 +334,19 @@ export function createPlayerScreenMethods28() {
         }
         this.postPlayPlayerSurfaceAnimationFrame = null;
       }
-      if (this.postPlayAvPlayTransitionTimer != null) {
-        clearTimeout(this.postPlayAvPlayTransitionTimer);
-        this.postPlayAvPlayTransitionTimer = null;
-      }
-      if (this.postPlayAvPlayRevealTimer != null) {
-        clearTimeout(this.postPlayAvPlayRevealTimer);
-        this.postPlayAvPlayRevealTimer = null;
-      }
-      if (this.postPlayAvPlayRevealFrame != null) {
-        if (this.postPlayPlayerSurfaceAnimationUsesRaf) {
-          globalThis.cancelAnimationFrame?.(this.postPlayAvPlayRevealFrame);
-        } else {
-          clearTimeout(this.postPlayAvPlayRevealFrame);
-        }
-        this.postPlayAvPlayRevealFrame = null;
+      if (typeof this.postPlayPlayerSurfaceCleanup === "function") {
+        const cleanup = this.postPlayPlayerSurfaceCleanup;
+        this.postPlayPlayerSurfaceCleanup = null;
+        cleanup();
       }
       this.postPlayAvPlayCoverActive = false;
+      this.postPlayAvPlayRevealActive = false;
+      this.postPlayAvPlayExitActive = false;
+      this.postPlayAvPlayRevealWindowSync = null;
+      this.postPlayAvPlayVeilRecommendationId = "";
       this.postPlayAvPlayActiveVeil?.remove?.();
       this.postPlayAvPlayActiveVeil = null;
+      this.uiRefs?.root?.querySelector?.('[data-post-play-surface-veil="true"]')?.remove?.();
       this.uiRefs?.postPlay?.querySelector?.('[data-post-play-surface-veil="true"]')?.remove?.();
     }
   };

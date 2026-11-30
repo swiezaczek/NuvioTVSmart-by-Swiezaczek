@@ -5,9 +5,11 @@ import { CONTROLS_HIDE_TRANSITION_MS, syncHtmlSubtitleClearance } from "./subtit
 import * as internals from "./playerScreenContext.js";
 
 const POST_PLAY_SURFACE_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
-const TIZEN_AVPLAY_ENTER_COVER_MS = 360;
-const TIZEN_AVPLAY_ENTER_REVEAL_MS = 280;
+const TIZEN_AVPLAY_ENTER_COVER_FALLBACK_MS = 900;
+const TIZEN_AVPLAY_ENTER_REVEAL_MS = 320;
 const TIZEN_AVPLAY_EXIT_COVER_MS = 140;
+const TIZEN_AVPLAY_EXIT_REVEAL_MS = 220;
+const TIZEN_AVPLAY_SETTLE_FRAMES = 3;
 const TIZEN_AVPLAY_SURFACE_VEIL_ATTR = "data-post-play-surface-veil";
 
 function supportsPostPlayPolygonClipPath() {
@@ -33,13 +35,14 @@ function buildPostPlayCutoutClipPath(rect = {}) {
   return `polygon(evenodd, 0px 0px, 100% 0px, 100% 100%, 0px 100%, 0px ${y}px, ${x}px ${y}px, ${x}px ${bottom}px, ${right}px ${bottom}px, ${right}px ${y}px, 0px ${y}px)`;
 }
 
-function removePostPlaySurfaceVeil(mount) {
+function removePostPlaySurfaceVeil(root, mount) {
+  root?.querySelector?.(`[${TIZEN_AVPLAY_SURFACE_VEIL_ATTR}="true"]`)?.remove?.();
   mount?.querySelector?.(`[${TIZEN_AVPLAY_SURFACE_VEIL_ATTR}="true"]`)?.remove?.();
 }
 
-function createPostPlaySurfaceVeil(mount, background, rect, viewportWidth, viewportHeight, initialOpacity = 1) {
-  removePostPlaySurfaceVeil(mount);
-  if (typeof globalThis.document?.createElement !== "function" || typeof mount?.appendChild !== "function") {
+function createPostPlaySurfaceVeil(host, background, rect, viewportWidth, viewportHeight, initialOpacity = 1, { zIndex = "35" } = {}) {
+  host?.querySelector?.(`[${TIZEN_AVPLAY_SURFACE_VEIL_ATTR}="true"]`)?.remove?.();
+  if (typeof globalThis.document?.createElement !== "function" || typeof host?.appendChild !== "function") {
     return null;
   }
   const veil = globalThis.document.createElement("div");
@@ -53,12 +56,13 @@ function createPostPlaySurfaceVeil(mount, background, rect, viewportWidth, viewp
     bottom: "auto",
     width: `${rect.width}px`,
     height: `${rect.height}px`,
-    zIndex: "3",
+    zIndex: String(zIndex),
     overflow: "hidden",
     pointerEvents: "none",
     background: "#000",
     opacity: String(initialOpacity),
-    willChange: "opacity"
+    willChange: "opacity",
+    transform: "translateZ(0)"
   });
   if (background?.querySelector) {
     const inner = globalThis.document.createElement("div");
@@ -73,6 +77,16 @@ function createPostPlaySurfaceVeil(mount, background, rect, viewportWidth, viewp
     const backdropClone = background.querySelector(".player-post-play-backdrop")?.cloneNode?.(true);
     const scrimClone = background.querySelector(".player-post-play-scrim")?.cloneNode?.(true);
     if (backdropClone) {
+      if (typeof backdropClone.querySelectorAll === "function") {
+        backdropClone.querySelectorAll(".is-entering:not(.is-loaded)").forEach((node) => node.remove?.());
+        backdropClone.querySelectorAll("img").forEach((img) => {
+          img.decoding = "sync";
+          if (img.style) {
+            img.style.opacity = "1";
+            img.style.transition = "none";
+          }
+        });
+      }
       inner.appendChild(backdropClone);
     }
     if (scrimClone) {
@@ -80,7 +94,7 @@ function createPostPlaySurfaceVeil(mount, background, rect, viewportWidth, viewp
     }
     veil.appendChild(inner);
   }
-  mount.appendChild(veil);
+  host.appendChild(veil);
   return veil;
 }
 
@@ -163,15 +177,37 @@ export function createPlayerScreenMethods29() {
       const viewportHeight = Math.max(1, Math.round(Number(window.innerHeight || 1080)));
       const fullRect = { x: 0, y: 0, width: viewportWidth, height: viewportHeight };
       const hidden = Boolean(state.isVisible && (state.isTrailerPlaying || state.hasAutoPlayedTrailer));
-      const mode = hidden ? "hidden" : state.isVisible ? "mini" : "normal";
+      const hasBackground = Boolean(background);
+      const loadingMini = Boolean(usingAvPlay && !hidden && state.isVisible && (state.isLoadingRecommendation || !hasBackground));
+      const mode = hidden ? "hidden" : loadingMini ? "mini-loading" : state.isVisible ? "mini" : "normal";
+      const isMiniMode = mode === "mini" || mode === "mini-loading";
       const key = `${mode}:${usingAvPlay}:${viewportWidth}x${viewportHeight}:${document.documentElement?.dir || "ltr"}`;
       const targetRect = { ...fullRect };
-      if (mode === "mini") {
+      if (isMiniMode) {
         targetRect.width = Math.round(viewportWidth * 0.32);
         targetRect.height = Math.round(targetRect.width * (9 / 16));
         targetRect.x = document.documentElement?.dir === "rtl" ? 32 : viewportWidth - targetRect.width - 32;
         targetRect.y = 32;
       }
+
+      const nativeViewport = PlayerController.getAvPlayViewportSize?.() || { width: 1920, height: 1080 };
+      // Android resizes the player surface and keeps the selected aspect mode
+      // inside it; the mini window must not force a stretched picture.
+      const avPlayDisplayMethod = this.aspectDisplayMethod || "PLAYER_DISPLAY_MODE_LETTER_BOX";
+      const applyAvPlayDisplayRect = (rect) => {
+        this.postPlayPlayerSurfaceRect = { ...rect };
+        // AVPlay uses 1920x1080 coordinates, independently of the CSS viewport.
+        PlayerController.setAvPlayDisplayRect?.(
+          {
+            x: (rect.x * nativeViewport.width) / viewportWidth,
+            y: (rect.y * nativeViewport.height) / viewportHeight,
+            width: (rect.width * nativeViewport.width) / viewportWidth,
+            height: (rect.height * nativeViewport.height) / viewportHeight
+          },
+          avPlayDisplayMethod,
+          { honorRect: true }
+        );
+      };
 
       // The background is re-created when recommendations/focus change. Reapply
       // its opening even when the playback surface is already in the right mode.
@@ -193,7 +229,7 @@ export function createPlayerScreenMethods29() {
       const syncBackground = (rect) => {
         const currentBg = this.uiRefs?.postPlay?.querySelector(".player-post-play-background");
         const playerWindow = this.uiRefs?.postPlay?.querySelector(".player-post-play-player-window");
-        const bgKey = `${mode}:${usePolygonClipPath}:${this.postPlayAvPlayCoverActive}:${rect.x},${rect.y},${rect.width}x${rect.height}`;
+        const bgKey = `${mode}:${usePolygonClipPath}:${this.postPlayAvPlayCoverActive}:${this.postPlayAvPlayRevealActive}:${rect.x},${rect.y},${rect.width}x${rect.height}`;
         if (currentBg === lastBackgroundNode && playerWindow === lastPlayerWindowNode && bgKey === lastBackgroundKey) {
           return;
         }
@@ -210,14 +246,22 @@ export function createPlayerScreenMethods29() {
           });
         }
         if (!currentBg) return;
-        if (mode === "hidden" || (mode === "mini" && this.postPlayAvPlayCoverActive)) {
+        if (mode === "hidden" || mode === "mini-loading" || (mode === "mini" && this.postPlayAvPlayCoverActive)) {
           if (mode === "mini" && this.postPlayAvPlayCoverActive && playerWindow?.style) {
             playerWindow.style.transition = "";
             playerWindow.style.opacity = "0";
-            playerWindow.style.transform = "scale(0.94)";
+            playerWindow.style.transform = "scale(0.96)";
           }
           clearBackgroundCutout(currentBg);
           return;
+        }
+        if (mode === "mini" && this.postPlayAvPlayRevealActive && playerWindow?.style) {
+          if (typeof this.postPlayAvPlayRevealWindowSync === "function") {
+            this.postPlayAvPlayRevealWindowSync(playerWindow);
+          } else if (!playerWindow.style.opacity) {
+            playerWindow.style.opacity = "0";
+            playerWindow.style.transform = "scale(0.96)";
+          }
         }
         if (usePolygonClipPath && currentBg.style) {
           const clipPath = buildPostPlayCutoutClipPath(rect);
@@ -234,61 +278,58 @@ export function createPlayerScreenMethods29() {
         currentBg.style.maskPosition = position;
         currentBg.classList.toggle("has-player-window", true);
       };
-      const enteringAvPlayMini =
-        usingAvPlay &&
-        mode === "mini" &&
-        key !== this.postPlayPlayerSurfaceStateKey &&
-        !prefersReducedPostPlayMotion() &&
-        !["x", "y", "width", "height"].every((field) => (this.postPlayPlayerSurfaceRect || fullRect)[field] === targetRect[field]);
-      if (enteringAvPlayMini) {
-        this.postPlayAvPlayCoverActive = true;
-      }
-      const initialMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
-      if (mode !== "hidden" && initialMaskRect) {
-        syncBackground(initialMaskRect);
-      } else {
-        clearBackgroundCutout(background);
-      }
       if (avPlayObject?.style) {
         avPlayObject.style.visibility = hidden ? "hidden" : "visible";
       }
+      if (key === this.postPlayPlayerSurfaceStateKey) {
+        if (usingAvPlay && this.postPlayAvPlayExitActive) {
+          return;
+        }
+        const dialogOpen = Boolean(this.postPlayManualDialogVisible || this.postPlaySynopsisVisible);
+        const liveRecId = String(background?.querySelector?.(".player-post-play-backdrop")?.dataset?.recommendationId || "");
+        const veilStaleRecommendation = Boolean(
+          this.postPlayAvPlayActiveVeil &&
+          this.postPlayAvPlayVeilRecommendationId &&
+          liveRecId &&
+          liveRecId !== this.postPlayAvPlayVeilRecommendationId
+        );
+        if (usingAvPlay && (dialogOpen || veilStaleRecommendation) && (this.postPlayAvPlayRevealActive || this.postPlayAvPlayActiveVeil)) {
+          const needsRectSnap = Boolean(this.postPlayAvPlayCoverActive);
+          this.cancelPostPlayPlayerSurfaceAnimation();
+          if (needsRectSnap && mode === "mini") {
+            applyAvPlayDisplayRect(targetRect);
+          }
+        }
+        const sameModeMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
+        if (mode !== "hidden" && mode !== "mini-loading" && sameModeMaskRect) {
+          syncBackground(sameModeMaskRect);
+        } else {
+          clearBackgroundCutout(background);
+        }
+        return;
+      }
       if (mode === "normal" && !this.postPlayPlayerSurfaceStateKey) {
+        clearBackgroundCutout(background);
         // A previous trailer can leave the reused player element hidden/rounded.
         if (video?.style) video.style.borderRadius = "";
         return;
       }
-      if (key === this.postPlayPlayerSurfaceStateKey) {
-        if (this.postPlayAvPlayActiveVeil && this.uiRefs?.postPlay && !this.postPlayAvPlayActiveVeil.parentNode) {
-          this.uiRefs.postPlay.appendChild(this.postPlayAvPlayActiveVeil);
-        }
-        return;
-      }
+      const previousMode = String(this.postPlayPlayerSurfaceStateKey || "").split(":")[0];
       this.postPlayPlayerSurfaceStateKey = key;
       this.cancelPostPlayPlayerSurfaceAnimation();
       if (hidden) {
         this.postPlayPlayerSurfaceRect = null;
+        clearBackgroundCutout(background);
         return;
       }
 
       const currentRect = this.postPlayPlayerSurfaceRect || fullRect;
-      const nativeViewport = PlayerController.getAvPlayViewportSize?.() || { width: 1920, height: 1080 };
-      // Android resizes the player surface and keeps the selected aspect mode
-      // inside it; the mini window must not force a stretched picture.
-      const avPlayDisplayMethod = this.aspectDisplayMethod || "PLAYER_DISPLAY_MODE_LETTER_BOX";
-      const applyRect = (rect, { transformOnly = false } = {}) => {
+      const rectChanged = !["x", "y", "width", "height"].every((field) => currentRect[field] === targetRect[field]);
+      const cameFromLoadingMini = previousMode === "mini-loading";
+      const applyRect = (rect, { transformOnly = false, skipBackgroundSync = false } = {}) => {
         this.postPlayPlayerSurfaceRect = { ...rect };
         if (usingAvPlay) {
-          // AVPlay uses 1920x1080 coordinates, independently of the CSS viewport.
-          PlayerController.setAvPlayDisplayRect?.(
-            {
-              x: (rect.x * nativeViewport.width) / viewportWidth,
-              y: (rect.y * nativeViewport.height) / viewportHeight,
-              width: (rect.width * nativeViewport.width) / viewportWidth,
-              height: (rect.height * nativeViewport.height) / viewportHeight
-            },
-            avPlayDisplayMethod,
-            { honorRect: true }
-          );
+          applyAvPlayDisplayRect(rect);
         } else if (video?.style) {
           if (transformOnly) {
             const scaleX = rect.width / viewportWidth;
@@ -316,10 +357,12 @@ export function createPlayerScreenMethods29() {
             });
           }
         }
-        // On the way in, keep the opening on the final mini rect so the
-        // recommendation backdrop stays visible while the video shrinks.
-        // On the way back, keep it on the live video rect.
-        syncBackground(mode === "mini" ? targetRect : rect);
+        if (!skipBackgroundSync) {
+          // On the way in, keep the opening on the final mini rect so the
+          // recommendation backdrop stays visible while the video shrinks.
+          // On the way back, keep it on the live video rect.
+          syncBackground(mode === "mini" ? targetRect : rect);
+        }
       };
       const finish = () => {
         this.postPlayPlayerSurfaceAnimationFrame = null;
@@ -329,8 +372,8 @@ export function createPlayerScreenMethods29() {
           this.applyAspectMode({ showToast: false });
         }
       };
-      if (["x", "y", "width", "height"].every((field) => currentRect[field] === targetRect[field]) || prefersReducedPostPlayMotion()) {
-        applyRect(targetRect);
+      if ((!rectChanged && !(usingAvPlay && mode === "mini" && cameFromLoadingMini)) || prefersReducedPostPlayMotion()) {
+        applyRect(targetRect, { skipBackgroundSync: mode === "mini-loading" });
         finish();
         return;
       }
@@ -340,86 +383,425 @@ export function createPlayerScreenMethods29() {
       };
       if (usingAvPlay) {
         const postPlayMount = this.uiRefs?.postPlay;
-        const scheduleAfterPaint = (callback) => {
-          this.postPlayAvPlayRevealFrame = schedule(() => {
-            this.postPlayAvPlayRevealFrame = null;
-            if (this.postPlayPlayerSurfaceStateKey !== key) return;
-            this.postPlayAvPlayRevealFrame = schedule(() => {
-              this.postPlayAvPlayRevealFrame = null;
-              if (this.postPlayPlayerSurfaceStateKey !== key) return;
-              callback();
-            });
-          });
+        const veilHost = this.uiRefs?.root || postPlayMount;
+        const veilZIndex = this.uiRefs?.root ? "35" : "3";
+        const pendingTimers = new Set();
+        const pendingRafs = new Set();
+        const pendingListeners = [];
+        const pendingAnimations = new Set();
+        let disposed = false;
+        const isActive = () => !disposed && this.postPlayPlayerSurfaceStateKey === key;
+        const getNow = () => (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+        const scheduleTimer = (fn, delayMs) => {
+          const id = setTimeout(() => {
+            pendingTimers.delete(id);
+            if (isActive()) fn();
+          }, delayMs);
+          pendingTimers.add(id);
+          return id;
         };
+        const scheduleFrames = (count, fn) => {
+          if (count <= 0) {
+            if (isActive()) fn();
+            return;
+          }
+          if (typeof requestAnimationFrame === "function") {
+            const id = requestAnimationFrame(() => {
+              pendingRafs.delete(id);
+              if (isActive()) scheduleFrames(count - 1, fn);
+            });
+            pendingRafs.add(id);
+            return;
+          }
+          scheduleTimer(() => scheduleFrames(count - 1, fn), 16);
+        };
+        const addTrackedListener = (target, eventName, handler) => {
+          if (!target || typeof target.addEventListener !== "function") return () => {};
+          target.addEventListener(eventName, handler);
+          const entry = { target, eventName, handler };
+          pendingListeners.push(entry);
+          return () => {
+            target.removeEventListener?.(eventName, handler);
+            const idx = pendingListeners.indexOf(entry);
+            if (idx >= 0) pendingListeners.splice(idx, 1);
+          };
+        };
+        const animateLayer = (node, keyframes, durationMs, onFinish) => {
+          if (!node || !node.style) {
+            onFinish?.();
+            return;
+          }
+          const startFrame = keyframes[0] || {};
+          const finalFrame = keyframes[keyframes.length - 1] || {};
+          let finished = false;
+          let removeEndListener = () => {};
+          let fallbackTimer = null;
+          let anim = null;
+          const finishOnce = () => {
+            if (finished) return;
+            finished = true;
+            removeEndListener();
+            if (fallbackTimer != null) {
+              clearTimeout(fallbackTimer);
+              pendingTimers.delete(fallbackTimer);
+              fallbackTimer = null;
+            }
+            if (finalFrame.opacity !== undefined) {
+              node.style.opacity = String(finalFrame.opacity);
+            }
+            if (finalFrame.transform !== undefined) {
+              node.style.transform = String(finalFrame.transform);
+            }
+            if (anim) {
+              pendingAnimations.delete(anim);
+              try {
+                anim.onfinish = null;
+                anim.cancel?.();
+              } catch (_) {}
+              anim = null;
+            }
+            if (isActive()) onFinish?.();
+          };
+          if (typeof node.animate === "function") {
+            node.style.transition = "";
+            try {
+              anim = node.animate(keyframes, {
+                duration: durationMs,
+                easing: POST_PLAY_SURFACE_EASING,
+                fill: "forwards"
+              });
+              pendingAnimations.add(anim);
+              anim.onfinish = finishOnce;
+              fallbackTimer = scheduleTimer(finishOnce, durationMs + 120);
+              return;
+            } catch (_) {
+              anim = null;
+            }
+          }
+          // CSS transition fallback (e.g. legacy Tizen runtimes without WAAPI):
+          // commit the starting state and force a style flush before applying
+          // the transition and final state so the browser actually animates.
+          node.style.transition = "none";
+          if (startFrame.opacity !== undefined) {
+            node.style.opacity = String(startFrame.opacity);
+          }
+          if (startFrame.transform !== undefined) {
+            node.style.transform = String(startFrame.transform);
+          }
+          void node.offsetWidth;
+          const props = [];
+          if (finalFrame.opacity !== undefined) props.push(`opacity ${durationMs}ms ${POST_PLAY_SURFACE_EASING}`);
+          if (finalFrame.transform !== undefined) props.push(`transform ${durationMs}ms ${POST_PLAY_SURFACE_EASING}`);
+          node.style.transition = props.join(", ");
+          if (finalFrame.opacity !== undefined) {
+            node.style.opacity = String(finalFrame.opacity);
+          }
+          if (finalFrame.transform !== undefined) {
+            node.style.transform = String(finalFrame.transform);
+          }
+          removeEndListener = addTrackedListener(node, "transitionend", (event) => {
+            if (event && event.target && event.target !== node) return;
+            if (event && event.propertyName && event.propertyName !== "opacity") return;
+            finishOnce();
+          });
+          fallbackTimer = scheduleTimer(finishOnce, durationMs + 60);
+        };
+        const waitForOverlayCoverOpaque = (mountNode, onOpaque) => {
+          if (!mountNode) {
+            scheduleFrames(1, onOpaque);
+            return;
+          }
+          let done = false;
+          let removeListener = () => {};
+          let fallbackTimer = null;
+          const complete = () => {
+            if (done || !isActive()) return;
+            done = true;
+            removeListener();
+            if (fallbackTimer != null) {
+              clearTimeout(fallbackTimer);
+              pendingTimers.delete(fallbackTimer);
+              fallbackTimer = null;
+            }
+            // Wait one extra frame so the fully opaque compositor frame is
+            // presented on the TV panel before AVPlay mutates its display rect.
+            scheduleFrames(1, onOpaque);
+          };
+          removeListener = addTrackedListener(mountNode, "transitionend", (event) => {
+            if (event && event.target && event.target !== mountNode) return;
+            if (event && event.propertyName && event.propertyName !== "opacity") return;
+            if (typeof globalThis.getComputedStyle === "function") {
+              const op = Number(globalThis.getComputedStyle(mountNode)?.opacity);
+              if (Number.isFinite(op) && op < 0.98) return;
+            }
+            complete();
+          });
+          // If the overlay was already opaque or had a 0ms transition, avoid
+          // waiting for the fallback timeout.
+          scheduleFrames(2, () => {
+            if (done || typeof globalThis.getComputedStyle !== "function") return;
+            const op = Number(globalThis.getComputedStyle(mountNode)?.opacity);
+            if (Number.isFinite(op) && op >= 0.99) {
+              complete();
+            }
+          });
+          fallbackTimer = scheduleTimer(complete, TIZEN_AVPLAY_ENTER_COVER_FALLBACK_MS);
+        };
+        const clearPendingHandles = () => {
+          pendingTimers.forEach((id) => clearTimeout(id));
+          pendingTimers.clear();
+          pendingRafs.forEach((id) => globalThis.cancelAnimationFrame?.(id));
+          pendingRafs.clear();
+          while (pendingListeners.length) {
+            const { target, eventName, handler } = pendingListeners.pop();
+            target?.removeEventListener?.(eventName, handler);
+          }
+          pendingAnimations.forEach((anim) => {
+            try {
+              anim.onfinish = null;
+              anim.cancel?.();
+            } catch (_) {}
+          });
+          pendingAnimations.clear();
+        };
+        const cleanupTransition = () => {
+          disposed = true;
+          clearPendingHandles();
+          removePostPlaySurfaceVeil(this.uiRefs?.root, this.uiRefs?.postPlay);
+          this.postPlayAvPlayActiveVeil = null;
+          this.postPlayAvPlayVeilRecommendationId = "";
+          this.postPlayAvPlayRevealWindowSync = null;
+          this.postPlayAvPlayCoverActive = false;
+          this.postPlayAvPlayRevealActive = false;
+          this.postPlayAvPlayExitActive = false;
+          if (postPlayMount?.style) {
+            postPlayMount.style.transition = "";
+            postPlayMount.style.opacity = "";
+          }
+          const currentWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+          if (currentWindow?.style) {
+            currentWindow.style.transition = "";
+            currentWindow.style.opacity = "";
+            currentWindow.style.transform = "";
+          }
+        };
+        this.postPlayPlayerSurfaceCleanup = cleanupTransition;
+
+        if (mode === "mini-loading") {
+          this.postPlayAvPlayCoverActive = true;
+          this.postPlayAvPlayRevealActive = false;
+          clearBackgroundCutout(background);
+          waitForOverlayCoverOpaque(postPlayMount, () => {
+            this.postPlayAvPlayCoverActive = false;
+            applyRect(targetRect, { skipBackgroundSync: true });
+            this.postPlayPlayerSurfaceCleanup = null;
+            finish();
+          });
+          return;
+        }
+
         if (mode === "mini") {
           this.postPlayAvPlayCoverActive = true;
+          this.postPlayAvPlayRevealActive = false;
           syncBackground(targetRect);
-          this.postPlayAvPlayTransitionTimer = setTimeout(() => {
-            this.postPlayAvPlayTransitionTimer = null;
-            if (this.postPlayPlayerSurfaceStateKey !== key) return;
-            const liveBg = postPlayMount?.querySelector?.(".player-post-play-background") || background;
-            const veil = createPostPlaySurfaceVeil(postPlayMount, liveBg, targetRect, viewportWidth, viewportHeight, 1);
-            this.postPlayAvPlayActiveVeil = veil;
-            this.postPlayAvPlayCoverActive = false;
-            applyRect(targetRect);
-            const liveWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
-            if (liveWindow?.style) {
-              liveWindow.style.transition = "";
-              liveWindow.style.opacity = "0";
-              liveWindow.style.transform = "scale(0.94)";
-            }
-            if (!veil) {
-              if (liveWindow?.style) {
-                liveWindow.style.opacity = "";
-                liveWindow.style.transform = "";
+          waitForOverlayCoverOpaque(postPlayMount, () => {
+            if (this.postPlayManualDialogVisible || this.postPlaySynopsisVisible) {
+              this.postPlayAvPlayCoverActive = false;
+              if (rectChanged) {
+                applyRect(targetRect);
+              } else {
+                syncBackground(targetRect);
               }
+              const doneWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+              if (doneWindow?.style) {
+                doneWindow.style.transition = "";
+                doneWindow.style.opacity = "";
+                doneWindow.style.transform = "";
+              }
+              this.postPlayPlayerSurfaceCleanup = null;
               finish();
               return;
             }
-            scheduleAfterPaint(() => {
-              veil.style.transition = `opacity ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}`;
-              veil.style.opacity = "0";
-              const revealWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
-              if (revealWindow?.style) {
-                revealWindow.style.transition = `opacity ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}, transform ${TIZEN_AVPLAY_ENTER_REVEAL_MS}ms ${POST_PLAY_SURFACE_EASING}`;
-                revealWindow.style.opacity = "1";
-                revealWindow.style.transform = "scale(1)";
-              }
-              this.postPlayAvPlayRevealTimer = setTimeout(() => {
-                this.postPlayAvPlayRevealTimer = null;
-                if (this.postPlayPlayerSurfaceStateKey !== key) return;
-                removePostPlaySurfaceVeil(postPlayMount);
-                this.postPlayAvPlayActiveVeil = null;
-                const doneWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
-                if (doneWindow?.style) {
-                  doneWindow.style.transition = "";
-                  doneWindow.style.opacity = "";
-                  doneWindow.style.transform = "";
-                }
-                finish();
-              }, TIZEN_AVPLAY_ENTER_REVEAL_MS + 40);
+            const liveBg = postPlayMount?.querySelector?.(".player-post-play-background") || background;
+            const recId = String(liveBg?.querySelector?.(".player-post-play-backdrop")?.dataset?.recommendationId || "");
+            // Mount the corner veil as a sibling on #playerUiRoot so async
+            // enrichment re-renders (postPlayMount.innerHTML) never detach it
+            // or abort its compositor opacity animation.
+            const veil = createPostPlaySurfaceVeil(veilHost, liveBg, targetRect, viewportWidth, viewportHeight, 1, {
+              zIndex: veilZIndex
             });
-          }, TIZEN_AVPLAY_ENTER_COVER_MS);
+            this.postPlayAvPlayActiveVeil = veil;
+            this.postPlayAvPlayVeilRecommendationId = recId;
+            if (!veil) {
+              this.postPlayAvPlayCoverActive = false;
+              if (rectChanged) {
+                applyRect(targetRect);
+              } else {
+                syncBackground(targetRect);
+              }
+              const liveWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+              if (liveWindow?.style) {
+                liveWindow.style.transition = "";
+                liveWindow.style.opacity = "";
+                liveWindow.style.transform = "";
+              }
+              this.postPlayPlayerSurfaceCleanup = null;
+              finish();
+              return;
+            }
+            // Wait 1 rAF so the veil paints opaque on GPU before punching the
+            // cutout behind it and resizing AVPlay.
+            scheduleFrames(1, () => {
+              this.postPlayAvPlayCoverActive = false;
+              this.postPlayAvPlayRevealActive = true;
+              let revealStartedAt = null;
+              let revealWindowNode = null;
+              this.postPlayAvPlayRevealWindowSync = (win) => {
+                if (!win?.style || win === revealWindowNode) return;
+                revealWindowNode = win;
+                if (revealStartedAt == null) {
+                  win.style.transition = "";
+                  win.style.opacity = "0";
+                  win.style.transform = "scale(0.96)";
+                  return;
+                }
+                const elapsed = Math.max(0, getNow() - revealStartedAt);
+                const remainingMs = Math.max(16, TIZEN_AVPLAY_ENTER_REVEAL_MS - elapsed);
+                const fraction = Math.max(0, Math.min(1, elapsed / TIZEN_AVPLAY_ENTER_REVEAL_MS));
+                const startOpacity = Number(fraction.toFixed(3));
+                const startScale = Number((0.96 + 0.04 * fraction).toFixed(4));
+                animateLayer(
+                  win,
+                  [
+                    { opacity: startOpacity, transform: `scale(${startScale})` },
+                    { opacity: 1, transform: "scale(1)" }
+                  ],
+                  remainingMs
+                );
+              };
+              if (rectChanged) {
+                applyRect(targetRect);
+              } else {
+                syncBackground(targetRect);
+              }
+              const liveWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+              if (liveWindow) {
+                this.postPlayAvPlayRevealWindowSync(liveWindow);
+              }
+              // Allow Samsung's hardware video scaler (VDP) ~3 VSyncs to settle
+              // at targetRect behind the opaque veil before starting the dissolve.
+              const settleFrames = rectChanged ? TIZEN_AVPLAY_SETTLE_FRAMES : 1;
+              scheduleFrames(settleFrames, () => {
+                revealStartedAt = getNow();
+                const revealWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+                if (revealWindow?.style) {
+                  revealWindowNode = revealWindow;
+                  animateLayer(
+                    revealWindow,
+                    [
+                      { opacity: 0, transform: "scale(0.96)" },
+                      { opacity: 1, transform: "scale(1)" }
+                    ],
+                    TIZEN_AVPLAY_ENTER_REVEAL_MS
+                  );
+                }
+                animateLayer(veil, [{ opacity: 1 }, { opacity: 0 }], TIZEN_AVPLAY_ENTER_REVEAL_MS, () => {
+                  clearPendingHandles();
+                  removePostPlaySurfaceVeil(this.uiRefs?.root, postPlayMount);
+                  this.postPlayAvPlayActiveVeil = null;
+                  this.postPlayAvPlayVeilRecommendationId = "";
+                  this.postPlayAvPlayRevealWindowSync = null;
+                  this.postPlayAvPlayRevealActive = false;
+                  const doneWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+                  if (doneWindow?.style) {
+                    doneWindow.style.transition = "";
+                    doneWindow.style.opacity = "";
+                    doneWindow.style.transform = "";
+                  }
+                  this.postPlayPlayerSurfaceCleanup = null;
+                  finish();
+                });
+              });
+            });
+          });
           return;
         }
+
+        // Returning to fullscreen (mini -> normal):
+        // If the overlay DOM was already cleared (e.g. clearInactiveState() on
+        // backward seek), snap fullscreen immediately without a floating veil.
         const liveBg = postPlayMount?.querySelector?.(".player-post-play-background") || background;
-        const veil = createPostPlaySurfaceVeil(postPlayMount, liveBg, currentRect, viewportWidth, viewportHeight, 0);
-        this.postPlayAvPlayActiveVeil = veil;
-        if (veil) {
-          scheduleAfterPaint(() => {
-            veil.style.transition = `opacity ${TIZEN_AVPLAY_EXIT_COVER_MS}ms ${POST_PLAY_SURFACE_EASING}`;
-            veil.style.opacity = "1";
-          });
-        }
-        this.postPlayAvPlayTransitionTimer = setTimeout(() => {
-          this.postPlayAvPlayTransitionTimer = null;
-          if (this.postPlayPlayerSurfaceStateKey !== key) return;
+        if (!liveBg) {
+          this.postPlayPlayerSurfaceCleanup = null;
           applyRect(targetRect);
-          removePostPlaySurfaceVeil(postPlayMount);
-          this.postPlayAvPlayActiveVeil = null;
           finish();
-        }, TIZEN_AVPLAY_EXIT_COVER_MS + 40);
+          return;
+        }
+        // Hold the overlay opaque while the corner veil covers the mini window,
+        // issue ONE atomic fullscreen AVPlay snap + clear cutout behind the
+        // opaque veil, wait for VDP settle, remove the veil, then dissolve the
+        // single unclipped overlay layer at 60 fps with zero corner seam.
+        this.postPlayAvPlayExitActive = true;
+        syncBackground(currentRect);
+        if (postPlayMount?.style) {
+          postPlayMount.style.transition = "none";
+          postPlayMount.style.opacity = "1";
+        }
+        const veil = createPostPlaySurfaceVeil(veilHost, liveBg, currentRect, viewportWidth, viewportHeight, 0, {
+          zIndex: veilZIndex
+        });
+        this.postPlayAvPlayActiveVeil = veil;
+        const runFullscreenSwapAndDissolve = () => {
+          applyRect(targetRect, { skipBackgroundSync: true });
+          clearBackgroundCutout(postPlayMount?.querySelector?.(".player-post-play-background") || liveBg);
+          scheduleFrames(2, () => {
+            removePostPlaySurfaceVeil(this.uiRefs?.root, postPlayMount);
+            this.postPlayAvPlayActiveVeil = null;
+            const onExitDissolveDone = () => {
+              clearPendingHandles();
+              if (postPlayMount?.style) {
+                postPlayMount.style.transition = "";
+                postPlayMount.style.opacity = "";
+              }
+              const doneWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+              if (doneWindow?.style) {
+                doneWindow.style.transition = "";
+                doneWindow.style.opacity = "";
+                doneWindow.style.transform = "";
+              }
+              removePostPlaySurfaceVeil(this.uiRefs?.root, postPlayMount);
+              this.postPlayAvPlayActiveVeil = null;
+              this.postPlayAvPlayExitActive = false;
+              this.postPlayPlayerSurfaceCleanup = null;
+              finish();
+            };
+            if (postPlayMount?.style) {
+              animateLayer(postPlayMount, [{ opacity: 1 }, { opacity: 0 }], TIZEN_AVPLAY_EXIT_REVEAL_MS, onExitDissolveDone);
+            } else {
+              scheduleTimer(onExitDissolveDone, TIZEN_AVPLAY_EXIT_REVEAL_MS);
+            }
+          });
+        };
+        if (!veil) {
+          runFullscreenSwapAndDissolve();
+          return;
+        }
+        scheduleFrames(1, () => {
+          const exitWindow = postPlayMount?.querySelector?.(".player-post-play-player-window");
+          if (exitWindow?.style) {
+            animateLayer(exitWindow, [{ opacity: 1 }, { opacity: 0 }], TIZEN_AVPLAY_EXIT_COVER_MS);
+          }
+          animateLayer(veil, [{ opacity: 0 }, { opacity: 1 }], TIZEN_AVPLAY_EXIT_COVER_MS, () => {
+            scheduleFrames(1, runFullscreenSwapAndDissolve);
+          });
+        });
         return;
+      }
+      if (mode !== "hidden" && mode !== "mini-loading") {
+        const initialMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
+        if (initialMaskRect) {
+          syncBackground(initialMaskRect);
+        }
       }
       if (video?.style) {
         Object.assign(video.style, {
@@ -438,10 +820,16 @@ export function createPlayerScreenMethods29() {
           borderRadius: "0px"
         });
       }
-      const startedAt = typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now();
+      let startedAt = null;
       const animate = () => {
         if (this.postPlayPlayerSurfaceStateKey !== key) return;
         const now = typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now();
+        if (startedAt == null) {
+          startedAt = now;
+          applyRect(currentRect, { transformOnly: true });
+          this.postPlayPlayerSurfaceAnimationFrame = schedule(animate);
+          return;
+        }
         const progress = Math.max(0, Math.min(1, (now - startedAt) / 420));
         const frameRect = progress >= 1 ? targetRect : interpolatePostPlayRect(currentRect, targetRect, progress);
         applyRect(frameRect, { transformOnly: progress < 1 });
@@ -451,7 +839,7 @@ export function createPlayerScreenMethods29() {
           this.postPlayPlayerSurfaceAnimationFrame = schedule(animate);
         }
       };
-      animate();
+      this.postPlayPlayerSurfaceAnimationFrame = schedule(animate);
     },
     measurePlayerActionOverlayOffset() {
       const root = this.uiRefs?.root;

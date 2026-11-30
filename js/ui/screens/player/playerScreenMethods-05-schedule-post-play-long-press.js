@@ -141,8 +141,7 @@ export function createPlayerScreenMethods05() {
           this.postPlayRecommendationController?.onTrailerEnded?.();
         };
         const isVetroRecommendation = Boolean(
-          recommendation.trailerStreamType ||
-            (Array.isArray(recommendation.trailerSubtitles) && recommendation.trailerSubtitles.length > 0)
+          recommendation.trailerStreamType || (Array.isArray(recommendation.trailerSubtitles) && recommendation.trailerSubtitles.length > 0)
         );
         if (isVetroRecommendation && typeof attachTrailerVideoStream === "function") {
           if (typeof detachTrailerVideoSource === "function") {
@@ -176,10 +175,7 @@ export function createPlayerScreenMethods05() {
             video.src = recommendation.trailerVideoUrl;
           }
         }
-        if (
-          !isVetroRecommendation ||
-          (recommendation.trailerStreamType !== "dash" && recommendation.trailerStreamType !== "hls")
-        ) {
+        if (!isVetroRecommendation || (recommendation.trailerStreamType !== "dash" && recommendation.trailerStreamType !== "hls")) {
           const playPromise = video.play?.();
           if (playPromise?.catch) {
             playPromise.catch(() => {});
@@ -316,6 +312,7 @@ export function createPlayerScreenMethods05() {
           this.postPlayFocusedAction = "synopsis";
           this.postPlayRenderedSignature = "";
           this.renderPostPlayRecommendation();
+          this.syncPostPlayPlayerSurface?.();
           this.focusPostPlaySynopsisContent();
           return true;
         case "synopsisClose":
@@ -323,6 +320,7 @@ export function createPlayerScreenMethods05() {
           this.clearPostPlaySynopsisScrollAnimation();
           this.postPlayRenderedSignature = "";
           this.renderPostPlayRecommendation();
+          this.syncPostPlayPlayerSurface?.();
           this.focusPostPlayAction("primary");
           return true;
         case "manualPlay":
@@ -337,6 +335,7 @@ export function createPlayerScreenMethods05() {
           this.postPlayManualDialogVisible = false;
           this.postPlayRenderedSignature = "";
           this.renderPostPlayRecommendation();
+          this.syncPostPlayPlayerSurface?.();
           this.focusPostPlayAction("primary");
           return true;
         default:
@@ -352,6 +351,7 @@ export function createPlayerScreenMethods05() {
       this.postPlaySynopsisVisible = false;
       this.postPlayRenderedSignature = "";
       this.renderPostPlayRecommendation();
+      this.syncPostPlayPlayerSurface?.();
       this.focusPostPlayAction("manualPlay");
       return true;
     },
