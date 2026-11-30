@@ -2,6 +2,8 @@
 import * as internals from "./playerController.js";
 
 export function createPlayerControllerMethods08() {
+  const TIZEN_AVPLAY_BUFFER_FOR_PLAY_SECONDS = 3;
+  const TIZEN_AVPLAY_BUFFER_FOR_RESUME_SECONDS = 2;
   const {
     Platform,
     AVPLAY_BUFFER_FOR_PLAY_SECONDS,
@@ -229,10 +231,42 @@ export function createPlayerControllerMethods08() {
     },
     configureAvPlayBuffering() {
       const avplay = this.getAvPlay();
-      if (!avplay || Platform.isTizen()) {
-        // Match Stremio's Tizen AVPlay path: leave buffering thresholds and the
-        // timeout to Samsung's model-specific defaults. Small fixed buffers can
-        // make high-bitrate REMUX playback repeatedly drain and resume.
+      if (!avplay) {
+        return;
+      }
+
+      if (Platform.isTizen()) {
+        // Live and P2P / EngineFS streams keep Samsung's model-specific
+        // adaptive defaults to avoid stalls around moving playlist edges or
+        // drain/resume rebuffering loops on bursty torrent peers. On direct
+        // VOD, tune only the pre-roll and post-seek/resume thresholds (keeping
+        // Samsung's default 20 s timeout) so seeks resume quickly without
+        // starving high-bitrate REMUX bursts.
+        const isEngineFsStream = Boolean(
+          this.isEngineFsPlaybackUrl?.(this.avplayUrl) || this.isEngineFsPlaybackUrl?.(this.currentPlaybackUrl)
+        );
+        if (this.isLivePlaybackItemType?.() || isEngineFsStream || typeof avplay.setBufferingParam !== "function") {
+          return;
+        }
+        const applyTizenBufferingParam = (option, preferredSeconds, fallbackSeconds) => {
+          try {
+            avplay.setBufferingParam(option, "PLAYER_BUFFER_SIZE_IN_SECOND", preferredSeconds);
+            return;
+          } catch (_) {
+            // Some Tizen firmware enforces a higher minimum (e.g. 4 s) and
+            // throws InvalidValuesError for smaller values; retry with the
+            // Android-aligned floor before falling back to Samsung's default.
+          }
+          if (fallbackSeconds > preferredSeconds) {
+            try {
+              avplay.setBufferingParam(option, "PLAYER_BUFFER_SIZE_IN_SECOND", fallbackSeconds);
+            } catch (_) {
+              // Keep AVPlay's default buffer when custom parameters are unsupported.
+            }
+          }
+        };
+        applyTizenBufferingParam("PLAYER_BUFFER_FOR_PLAY", TIZEN_AVPLAY_BUFFER_FOR_PLAY_SECONDS, AVPLAY_BUFFER_FOR_PLAY_SECONDS);
+        applyTizenBufferingParam("PLAYER_BUFFER_FOR_RESUME", TIZEN_AVPLAY_BUFFER_FOR_RESUME_SECONDS, AVPLAY_BUFFER_FOR_RESUME_SECONDS);
         return;
       }
 
