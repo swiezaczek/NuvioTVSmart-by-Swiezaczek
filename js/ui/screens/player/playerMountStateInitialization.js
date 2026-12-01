@@ -72,6 +72,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.startupAudioFallbackApplied = false;
   this.userAudioTrackSelected = false;
   this.tizenLateAudioPreferenceAttempted = false;
+  this.webOsLateAudioPreferenceAttempted = false;
   this.startupAudioTrackSetSignature = "";
   this.startupAudioPreferenceRetryTimer = null;
   this.startupAudioPreferenceRetryDeadline = 0;
@@ -282,6 +283,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.skipIntervals = [];
   this.chapterSkipIntervalsLoaded = false;
   this.chapterSkipIntervalsRetryAt = 0;
+  this.chapterProbeTimeouts = 0;
   this.chaptersRequestToken = 0;
   this.chaptersFetchInFlight = false;
   this.skipIntroApiIntervals = [];
