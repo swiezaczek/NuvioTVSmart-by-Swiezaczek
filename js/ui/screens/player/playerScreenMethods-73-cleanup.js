@@ -222,6 +222,7 @@ export function createPlayerScreenMethods73() {
           PlayerController.clearHdrDimPaintPending?.();
           PlayerController.stop();
         } catch (_) {}
+        this.clearHdrTransitionBlackout?.();
         try {
           if (this.container) {
             this.container.style.display = "none";
