@@ -13,6 +13,7 @@ import { compatibilityPolicy } from "./compatibilityPolicy.mjs";
 import { writeRuntimeEnvScriptFile } from "./envProperties.mjs";
 import { buildI18nBundles } from "./buildI18nBundles.mjs";
 import { assSubtitleRuntimeSource } from "./assSubtitleRuntime.mjs";
+import { formatForkAppVersion } from "../js/core/update/forkRelease.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -779,6 +780,7 @@ async function buildSubtitleAutoSyncWorker() {
 
 async function buildBundle() {
   const { version } = await readAppMetadata();
+  const appVersion = formatForkAppVersion(version);
 
   console.log("starting bundle build...");
   const result = await build({
@@ -792,7 +794,7 @@ async function buildBundle() {
     metafile: true,
     define: {
       "process.env.NODE_ENV": '"production"',
-      __NUVIO_APP_VERSION__: JSON.stringify(version)
+      __NUVIO_APP_VERSION__: JSON.stringify(appVersion)
     }
   });
   if (

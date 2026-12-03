@@ -1,6 +1,7 @@
 import { withRequestTimeout } from "../network/requestTimeout.js";
+import { FORK_RELEASE_REPO } from "./forkRelease.js";
 
-const LATEST_RELEASE_URL = "https://api.github.com/repos/NuvioMedia/NuvioTVSmart/releases/latest";
+export const LATEST_RELEASE_URL = `https://api.github.com/repos/${FORK_RELEASE_REPO}/releases/latest`;
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_RETRY_DELAY_MS = 2000;
 const DEFAULT_MAX_ATTEMPTS = 2;
