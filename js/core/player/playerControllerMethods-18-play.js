@@ -61,7 +61,8 @@ export function createPlayerControllerMethods18() {
         streamIdentity = null,
         cloudSessionToken = null,
         preserveTrackSelections = false,
-        forceLocalProxy = false
+        forceLocalProxy = false,
+        vetroAudioStartupHint = null
       } = {}
     ) {
       this.cancelProxyRedirectObservation?.();
@@ -69,6 +70,7 @@ export function createPlayerControllerMethods18() {
       if (!this.video) return;
       this.stopWebOsDtsAudioTranscode({ resetFailures: true });
       this.stopTizenDtsAudioTranscode({ resetFailures: true });
+      this.stopVetroAudioBridge?.({ resetFailures: true, resetProbedTracks: true });
 
       const requestedUrl = String(url || "").trim();
       const playToken = Number(this.playRequestToken || 0) + 1;
@@ -382,7 +384,33 @@ export function createPlayerControllerMethods18() {
             ? { url: requestedUrl, viaLocalProxy: routedThroughLocalProxy }
             : null;
         if (preferredEngine === this.getPlatformAvplayEngineName()) {
+          if (
+            vetroAudioStartupHint &&
+            Platform.isTizen() &&
+            !isAdaptiveSource &&
+            !this.isLivePlaybackItemType(itemType || this.currentItemType) &&
+            typeof this.prepareVetroAudioBridgeForStartup === "function"
+          ) {
+            await this.prepareVetroAudioBridgeForStartup({
+              playbackUrl,
+              requestHeaders,
+              sourceType,
+              playToken,
+              requestedUrl,
+              startupHint: vetroAudioStartupHint
+            });
+            if (!this.isPlaybackRequestActive(playToken, playbackUrl)) {
+              this.stopVetroAudioBridge?.({ resetFailures: false });
+              return;
+            }
+          }
           const avplayStarted = this.playWithAvPlay(playbackUrl, requestHeaders, sourceType, playToken);
+          if (avplayStarted && this.vetroAudioBridgeStartupPrecheck) {
+            this.startPreparedStartupVetroAudioBridge?.();
+          } else if (!avplayStarted) {
+            this.vetroAudioBridgeStartupPrecheck = null;
+            this.vetroAudioBridgeDisabledForNextAvPlay = false;
+          }
           if (!avplayStarted) {
             if (tizenAvPlayFallbackForProxyUnavailable) {
               this.isPlaying = false;

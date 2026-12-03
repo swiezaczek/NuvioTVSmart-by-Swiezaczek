@@ -22,6 +22,16 @@ export function renderPlaybackAudioBody(model) {
               ),
               checked: model.player.vetroDirectTrailersEnabled !== false
             })}
+            ${this.renderToggleRow({
+              focusKey: "playback:vetroLosslessAudio",
+              title: t("settings.playback.vetroLosslessAudio.title", {}, "Lossless Audio Bridge (Vetro)"),
+              subtitle: t(
+                "settings.playback.vetroLosslessAudio.subtitle",
+                {},
+                "Decode DTS, DTS-HD MA, TrueHD, and hi-res PCM/FLAC via local Vetro bridge (local port 8103)"
+              ),
+              checked: model.player.vetroLosslessAudioEnabled !== false
+            })}
             ${this.renderActionRow({
               focusKey: "playback:audioLanguage",
               title: t("settings.playback.preferredAudio.title"),

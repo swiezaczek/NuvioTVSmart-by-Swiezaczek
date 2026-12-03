@@ -13,6 +13,9 @@ export function createPlayerControllerMethods15() {
       if (!Number.isFinite(targetSpeed)) {
         return false;
       }
+      if (this.isVetroAudioBridgeActive?.() && targetSpeed !== 1) {
+        return false;
+      }
 
       if (this.isUsingAvPlay()) {
         if (!this.isSupportedAvPlayPlaybackRate(targetSpeed)) {

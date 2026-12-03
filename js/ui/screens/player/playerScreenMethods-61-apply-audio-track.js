@@ -1,6 +1,7 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { applyTizenConvertibleAudioTrack } from "./tizenDtsAudioEntries.js";
+import { isVetroAudioBridgeEnabledAndConfigured, isVetroLosslessBridgeTrack } from "../../../platform/tizen/vetroAudioBridge.js";
 
 export function createPlayerScreenMethods61() {
   const {
@@ -32,8 +33,16 @@ export function createPlayerScreenMethods61() {
         this.userAudioTrackSelected = true;
         this.startupAudioFallbackApplied = false;
       }
+      const canRetryTizenVetroBridge = Boolean(
+        rememberSelection &&
+        Environment.isTizen() &&
+        PlayerController.isUsingAvPlay?.() &&
+        isVetroAudioBridgeEnabledAndConfigured() &&
+        isVetroLosslessBridgeTrack(selectedEntry.track)
+      );
       if (
         !selectedEntry.canTryAudioConversion &&
+        !canRetryTizenVetroBridge &&
         (selectedEntry.supported === false || isUnsupportedWebOsAudioTrack(selectedEntry.track))
       ) {
         this.invalidateTrackDialogCaches();
@@ -42,6 +51,14 @@ export function createPlayerScreenMethods61() {
       }
 
       if (Number.isFinite(selectedEntry.avplayAudioTrackIndex)) {
+        if (
+          Environment.isTizen() &&
+          PlayerController.isUsingAvPlay?.() &&
+          (selectedEntry.vetroLosslessBridge || canRetryTizenVetroBridge || PlayerController.isAvPlayAudioDisabledForVetroBridge?.())
+        ) {
+          const appliedBridgeTransition = applyTizenConvertibleAudioTrack(this, selectedEntry, { rememberSelection });
+          if (appliedBridgeTransition) return;
+        }
         // A supported AVPlay track replaces a pending Tizen DTS/TrueHD conversion.
         PlayerController.stopTizenDtsAudioTranscode?.();
         const applied =
@@ -117,7 +134,11 @@ export function createPlayerScreenMethods61() {
         if (
           Environment.isTizen() &&
           PlayerController.isUsingAvPlay?.() &&
-          (selectedEntry.canTryAudioConversion || PlayerController.tizenDtsAudioState)
+          (selectedEntry.canTryAudioConversion ||
+            selectedEntry.vetroLosslessBridge ||
+            canRetryTizenVetroBridge ||
+            PlayerController.tizenDtsAudioState ||
+            PlayerController.isAvPlayAudioDisabledForVetroBridge?.())
         ) {
           applied = applyTizenConvertibleAudioTrack(this, selectedEntry, { rememberSelection });
           if (applied) return;
@@ -354,12 +375,13 @@ export function createPlayerScreenMethods61() {
                       ? t("player_audio_tizen_dash_unsupported", {}, "Changing DASH audio tracks is not supported on this TV.")
                       : t("player.audio.unsupportedCodec", {}, "Codec not supported by this device");
                   const label = disabled ? `${entry.label || ""} · ${t("player.audio.unsupported", {}, "Unsupported")}` : entry.label || "";
+                  const vetroLosslessBadge = entry.vetroLosslessBridge ? t("player.audio.vetroLosslessBadge", {}, "Vetro Lossless") : "";
                   const metadataText =
                     disabled || conversionFailed
                       ? [entry.metadata || entry.secondary, unsupportedText].filter(Boolean).join(" · ")
-                      : entry.metadata || entry.secondary || "";
+                      : [entry.metadata || entry.secondary, vetroLosslessBadge].filter(Boolean).join(" · ");
                   return `
-                  <div class="player-dialog-item focusable${selected ? " selected" : ""}${focused ? " focused" : ""}${disabled ? " disabled" : ""}${pending ? " pending" : ""}${entry.languageText ? " has-language" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-audio-column="tracks" data-audio-index="${index}" aria-disabled="${disabled ? "true" : "false"}" aria-busy="${pending ? "true" : "false"}">
+                  <div class="player-dialog-item focusable${selected ? " selected" : ""}${focused ? " focused" : ""}${disabled ? " disabled" : ""}${pending ? " pending" : ""}${entry.languageText ? " has-language" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-audio-column="tracks" data-audio-index="${index}"${entry.vetroLosslessBridge ? ' data-vetro-lossless="true"' : ""} aria-disabled="${disabled ? "true" : "false"}" aria-busy="${pending ? "true" : "false"}">
                     <div class="player-dialog-item-main">${escapeHtml(label)}</div>
                     ${entry.languageText ? `<div class="player-dialog-item-language">${escapeHtml(entry.languageText)}</div>` : ""}
                     <div class="player-dialog-item-sub">${escapeHtml(metadataText)}</div>

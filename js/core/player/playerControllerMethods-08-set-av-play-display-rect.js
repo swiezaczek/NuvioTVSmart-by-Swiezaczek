@@ -193,6 +193,7 @@ export function createPlayerControllerMethods08() {
       this.avplayLastBufferingDurationMs = 0;
       this.avplayLastErrorDiagnostic = null;
       this.appliedAvPlayPlaybackRate = 1;
+      this.vetroAudioBridgeAvPlayAudioDisabled = false;
     },
     configureAvPlayForSource(requestHeaders = {}) {
       const avplay = this.getAvPlay();

@@ -282,7 +282,13 @@ export function createPlayerScreenMethods24() {
       }
     },
     applyAudioAmplification() {
-      if (Number(this.audioAmplificationDb || 0) <= 0) {
+      const gainDb = Number(this.audioAmplificationDb || 0);
+      PlayerController.setVetroAudioBridgeGainDb?.(gainDb);
+      if (PlayerController.isVetroAudioBridgeActive?.()) {
+        this.audioAmplificationAvailable = true;
+        return;
+      }
+      if (gainDb <= 0) {
         this.audioAmplificationAvailable =
           supportsTvWebAudioAmplification() && typeof (globalThis.AudioContext || globalThis.webkitAudioContext) === "function";
         if (!this.audioGainNode) {

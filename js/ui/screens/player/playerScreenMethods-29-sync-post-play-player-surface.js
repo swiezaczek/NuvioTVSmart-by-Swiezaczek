@@ -1037,7 +1037,11 @@ export function createPlayerScreenMethods29() {
       return Boolean((this.loadingVisible && !this.hasPresentedPlaybackFrame) || this.episodeAutoPlaySearching);
     },
     isBufferingSpinnerVisible() {
-      if ((Environment.isWebOS() && PlayerController.isWebOsDtsAudioBuffering?.()) || PlayerController.isTizenDtsAudioBuffering?.()) {
+      if (
+        (Environment.isWebOS() && PlayerController.isWebOsDtsAudioBuffering?.()) ||
+        PlayerController.isTizenDtsAudioBuffering?.() ||
+        PlayerController.isVetroAudioBridgeBuffering?.()
+      ) {
         return !this.isStartupLoadingVisible() && !this.isExternalFrameMode() && !this.isStartupErrorVisible();
       }
       if (this.seekLoading) {

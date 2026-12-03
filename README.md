@@ -14,8 +14,9 @@
 > - **Frame-synced trailer unmute (zero audio-before-video)**: keeps trailer audio muted until `firstFrame` / `requestVideoFrameCallback` visual reveal (`0 ms` reveal delay) with an autoplay-policy pause fallback.
 > - **OLED-friendly HDR & subtitle upgrades**: instant flicker-free HDR UI dimming before the first HDR frame (including the loading overlay and buffering spinner), linear HDR bitmap subtitle dimming, accurate SDR/HDR stream detection (avoiding false HDR triggers on tone-mapped/HLS SDR), live `hdrTextColor` editing during HDR playback, calibrated `75%–150%` line spacing aligned with Android TV (`1.15`), and subtitle outline thickness.
 > - **Extra UX & session hygiene**: Profile edit/copy PIN gate, FolderDetail poster hold-menu & top-header scroll snap, and cleaner sign-out/worker/cache teardown.
+
 - **60 FPS Tizen post-play mini-player transition**: Fixes the Tizen 9 AVPlay corner-cutout regression (`setDisplayMethod` before `setDisplayRect`), replaces choppy per-frame hardware resize loops on AVPlay with a 60 FPS crossfade + cloned-backdrop corner veil reveal (single hidden `setDisplayRect`), and animates HTML `<video>` post-play transitions via GPU `transform: translate3d(...) scale(...)`.
->
+
 > ### Additional Benefits for Samsung Tizen + Vetro Users
 >
 > Paired with the **[vetro-trailer-resolver](https://github.com/swiezaczek/vetro-trailer-resolver/releases/latest)** Vetro Shard (`v0.1.2`):
@@ -24,6 +25,13 @@
 > - **WebVTT trailer subtitles**: automatic `<track>` subtitles synchronized with Nuvio's trailer subtitle setting.
 > - **Tizen 9+ self-only LAN discovery & security**: automatically discovers the TV's LAN IP via `webapis.network.getIp()` when Tizen 9 WRT blocks `127.0.0.1`, while the Shard rejects external LAN devices with HTTP `403` and runs with zero root permissions (`permissions: []`).
 > - **Instant live controls**: toggle in **Nuvio Settings → Playback → Audio (`Direct Ad-Free Trailers (Vetro)`)** or **Vetro Dashboard (`Trailers` tab)**, with seamless fallback to standard YouTube playback whenever turned off.
+>
+> Paired with the **[vetro-audio-bridge](https://github.com/swiezaczek/vetro-audio-bridge/releases/latest)** Vetro Shard (`v0.1.0`, local port `8103`):
+>
+> - **Bit-exact lossless audio on Samsung Tizen**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly to 48 kHz 24-bit multi-channel PCM via sanctioned system decoders and `DEC1` without downgrading to lossy AC-3.
+> - **Zero-reload lossless startup & seamless track switching**: detects lossless startup tracks before `AVPlay.prepareAsync()` and disables AVPlay audio up front (`disableAudioStream()`), switches `Lossless ↔ Lossless` tracks in-place without reloading video, and cleanly transitions `Native ↔ Lossless` at the current timestamp.
+> - **Continuous A/V sync, audio boost & ALSA safety**: feeds AVPlay's playback clock and Nuvio's `audioAmplificationDb` (`0 dB` bit-exact or soft-limited boost) to the bridge, locks playback speed to `1.0x` while active, and restores TV ALSA routing on pause/stop/error/exit.
+> - **Live settings & transparent fallback**: toggle in **Nuvio Settings → Playback → Audio (`Lossless Audio Bridge (Vetro)`)** and see `Vetro Lossless` badges in the player's Audio picker; falls back transparently to WASM→AC-3 or native AVPlay whenever the Shard is disabled, unavailable, or unsupported.
 
 <div align="center">
 

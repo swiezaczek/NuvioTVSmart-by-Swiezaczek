@@ -30,6 +30,7 @@ export function createPlayerControllerMethods19() {
         }
         try {
           avplay.pause?.();
+          this.notifyVetroAudioBridgePause?.();
           this.isPlaying = false;
           this.syncPlaybackKeepAwake();
           this.stopAvPlayTickTimer();
@@ -85,6 +86,7 @@ export function createPlayerControllerMethods19() {
         try {
           const playToken = this.playRequestToken;
           avplay.play?.();
+          this.notifyVetroAudioBridgePlay?.();
           this.isPlaying = true;
           this.syncPlaybackKeepAwake();
           this.reapplyAvPlayPlaybackRate();
@@ -148,6 +150,11 @@ export function createPlayerControllerMethods19() {
       this.cancelProxyRedirectObservation = null;
       this.stopWebOsDtsAudioTranscode({ resetFailures: true });
       this.stopTizenDtsAudioTranscode({ resetFailures: true });
+      this.stopVetroAudioBridge?.({
+        resetFailures: true,
+        resetProbedTracks: true,
+        keepalive: typeof document !== "undefined" && document.visibilityState === "hidden"
+      });
       this.stopWebOsPlaybackKeepAlive();
       this.stopWebOsServiceKeepAlive();
       if (!this.video) return;

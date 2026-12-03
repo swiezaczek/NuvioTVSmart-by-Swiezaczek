@@ -4,6 +4,7 @@ import { activeStreamLinkProfile } from "../../../data/local/streamLinkCacheStor
 import { sourceFallbackKey } from "../../../core/player/sourceFallback.js";
 import { PluginRuntime } from "../../../core/player/pluginRuntime.js";
 import { suspendIdleArtworkWorkers, suspendIdleHomeArtworkWorkers } from "../../images/tvPosterRescaler.js";
+import { checkVetroAudioBridgeHealth, isVetroAudioBridgeEnabledAndConfigured } from "../../../platform/tizen/vetroAudioBridge.js";
 /* global __NUVIO_APP_VERSION__ */
 import * as internals from "./playerScreenContext.js";
 import { initializePlayerMountState } from "./playerMountStateInitialization.js";
@@ -98,6 +99,9 @@ export function createPlayerScreenMethods01() {
       this.rememberedSubtitleTrackPreference = TrackPreferencesStore.getSubtitle(this.trackPreferenceContentId);
       if (Environment.isWebOS()) {
         void PlayerController.refreshWebOsDeviceInfo?.();
+      }
+      if (Environment.isTizen() && isVetroAudioBridgeEnabledAndConfigured()) {
+        void checkVetroAudioBridgeHealth().catch(() => {});
       }
       this.contentLanguage = resolveRouteContentLanguage(params);
       this.externalFrameUrl = String(params.externalFrameUrl || "").trim();
@@ -194,6 +198,7 @@ export function createPlayerScreenMethods01() {
         AUDIO_AMPLIFICATION_MIN_DB,
         AUDIO_AMPLIFICATION_MAX_DB
       );
+      PlayerController.setVetroAudioBridgeGainDb?.(this.audioAmplificationDb);
       this.persistAudioAmplification = Boolean(playerSettings.persistAudioAmplification);
       this.audioAmplificationAvailable =
         supportsTvWebAudioAmplification() && typeof (globalThis.AudioContext || globalThis.webkitAudioContext) === "function";
@@ -255,11 +260,26 @@ export function createPlayerScreenMethods01() {
           this.prefetchTizenEmbeddedAudioTracks(initialStreamUrl, sourceCandidate);
         }
         this.scheduleSourceStartupTimeout?.();
-        const playbackStartPromise = this.startPlayerControllerPlayback(
-          this.activePlaybackUrl,
-          this.buildPlaybackContext(sourceCandidate),
-          { mountToken, sourceCandidate }
-        );
+        const playbackContext = this.buildPlaybackContext(sourceCandidate);
+        if (
+          !this.currentEngineFsStream &&
+          Environment.isTizen() &&
+          !this.isCurrentSourceAdaptiveManifest?.() &&
+          isVetroAudioBridgeEnabledAndConfigured() &&
+          typeof this.resolveTizenVetroAudioStartupHint === "function"
+        ) {
+          const vetroAudioStartupHint = await this.resolveTizenVetroAudioStartupHint(this.activePlaybackUrl, sourceCandidate, mountToken);
+          if (!this.isActiveMountToken(mountToken)) {
+            return;
+          }
+          if (vetroAudioStartupHint) {
+            playbackContext.vetroAudioStartupHint = vetroAudioStartupHint;
+          }
+        }
+        const playbackStartPromise = this.startPlayerControllerPlayback(this.activePlaybackUrl, playbackContext, {
+          mountToken,
+          sourceCandidate
+        });
         if (prioritizeWebOsRemoteMkvPlayback) {
           await playbackStartPromise;
           if (!this.isActiveMountToken(mountToken)) {

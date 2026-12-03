@@ -1,6 +1,11 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { withTizenConvertibleAudioEntries } from "./tizenDtsAudioEntries.js";
+import {
+  checkVetroAudioBridgeHealth,
+  getCachedVetroAudioBridgeAvailability,
+  isVetroAudioBridgeEnabledAndConfigured
+} from "../../../platform/tizen/vetroAudioBridge.js";
 
 export function createPlayerScreenMethods60() {
   const {
@@ -250,6 +255,10 @@ export function createPlayerScreenMethods60() {
       return true;
     },
     isAudioEntryPending(entry = {}) {
+      const vetroBridge = PlayerController.vetroAudioBridgeState;
+      if (vetroBridge && !vetroBridge.cancelled && !vetroBridge.fallingBack && (vetroBridge.preparing || vetroBridge.switchingTrack)) {
+        return Number(entry?.embeddedAudioTrackIndex) === Number(vetroBridge.embeddedIndex);
+      }
       const tizenConversion = PlayerController.tizenDtsAudioState;
       if (tizenConversion?.preparing && !tizenConversion.fallingBack) {
         return Number(entry?.embeddedAudioTrackIndex) === Number(tizenConversion.targetIndex);
@@ -298,6 +307,23 @@ export function createPlayerScreenMethods60() {
       this.renderSubtitleDialog();
       this.renderAudioDialog();
       this.renderSpeedDialog();
+      if (Environment.isTizen() && isVetroAudioBridgeEnabledAndConfigured()) {
+        const cachedAvailability = getCachedVetroAudioBridgeAvailability();
+        const hasBridgeFailures = Boolean(PlayerController.hasAnyVetroAudioBridgeFailures?.());
+        if (cachedAvailability !== true || hasBridgeFailures) {
+          void checkVetroAudioBridgeHealth({ force: true })
+            .then((health) => {
+              if (health?.available) {
+                PlayerController.clearVetroAudioBridgeFailures?.();
+              }
+              if (this.audioDialogVisible) {
+                this.invalidateTrackDialogCaches();
+                this.renderAudioDialog();
+              }
+            })
+            .catch(() => {});
+        }
+      }
       this.renderSourcesPanel();
       this.updateModalBackdrop();
     },

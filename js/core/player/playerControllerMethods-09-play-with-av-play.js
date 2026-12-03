@@ -41,6 +41,7 @@ export function createPlayerControllerMethods09() {
         this.configureAvPlayForSource(requestHeaders);
         this.configureAvPlayBuffering();
       } catch (error) {
+        this.vetroAudioBridgeDisabledForNextAvPlay = false;
         this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode([error?.name, error?.message].filter(Boolean).join(": ") || error);
         this.teardownAvPlay();
         this.playbackEngine = "none";
@@ -58,6 +59,7 @@ export function createPlayerControllerMethods09() {
             }
             this.avplayBufferingProgress = null;
             this.avplayReady = false;
+            this.notifyVetroAudioBridgeBuffering?.(true);
             this.emitVideoEvent("waiting", { playbackEngine: this.playbackEngine });
           },
           onbufferingprogress: (percent) => {
@@ -103,6 +105,7 @@ export function createPlayerControllerMethods09() {
               this.avplayDeferredSeekMs = deferredSeekMs;
             }
             this.avplayReady = true;
+            this.notifyVetroAudioBridgeBuffering?.(false);
             this.reapplyAvPlayPlaybackRate();
             this.retryPendingAvPlayStartupAudioTrackSelection();
             this.applyAvPlayExternalSubtitleDelay();
@@ -129,6 +132,7 @@ export function createPlayerControllerMethods09() {
             }
             this.avplayEnded = true;
             this.isPlaying = false;
+            this.notifyVetroAudioBridgeEnded?.();
             this.syncPlaybackKeepAwake();
             this.stopAvPlayTickTimer();
             this.refreshAvPlayTimeline();
@@ -191,6 +195,7 @@ export function createPlayerControllerMethods09() {
             this.avplayReady = false;
             this.avplayStartAfterHdrDimPaint = null;
             this.isPlaying = false;
+            this.notifyVetroAudioBridgeError?.();
             this.syncPlaybackKeepAwake();
             this.avplayBufferingStartedAt = 0;
             this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode(errorValue);
@@ -271,6 +276,7 @@ export function createPlayerControllerMethods09() {
         const avplaySnapshot = this.getAvPlayDiagnosticSnapshot();
         this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode(errorValue);
         this.isPlaying = false;
+        this.notifyVetroAudioBridgeError?.();
         this.syncPlaybackKeepAwake();
         this.teardownAvPlay();
         this.playbackEngine = "none";
@@ -303,6 +309,20 @@ export function createPlayerControllerMethods09() {
         };
         this.avplayPreparedPollTimer = setTimeout(tick, 400);
       };
+
+      const disableAudioForVetroBridge = Boolean(this.vetroAudioBridgeDisabledForNextAvPlay);
+      this.vetroAudioBridgeDisabledForNextAvPlay = false;
+      if (disableAudioForVetroBridge && typeof avplay.disableAudioStream === "function") {
+        try {
+          avplay.disableAudioStream();
+          this.vetroAudioBridgeAvPlayAudioDisabled = true;
+        } catch (error) {
+          this.vetroAudioBridgeAvPlayAudioDisabled = false;
+          logTizenAvPlayDebug("Tizen AVPlay disableAudioStream before prepareAsync failed", {
+            error: error?.message || String(error || "")
+          });
+        }
+      }
 
       try {
         if (typeof avplay.prepareAsync === "function") {

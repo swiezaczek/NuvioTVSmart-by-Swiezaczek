@@ -126,6 +126,7 @@ export function createPlayerControllerMethods03() {
           const avplay = this.getAvPlay();
           try {
             avplay?.pause?.();
+            this.notifyVetroAudioBridgePause?.();
             this.isPlaying = false;
             this.syncPlaybackKeepAwake();
             this.stopAvPlayTickTimer();
@@ -160,6 +161,9 @@ export function createPlayerControllerMethods03() {
     // accepts the switch. If either path fails, the pending index stays for
     // the PLAYING retries.
     selectPendingAvPlayAudioTrackBeforeStart(avplay) {
+      if (this.isAvPlayAudioDisabledForVetroBridge?.()) {
+        return false;
+      }
       const targetIndex = this.resolveAvPlayAudioTrackIndex(this.pendingAvPlayAudioTrackIndex);
       const selectionIndex = this.getAvPlayAudioTrackSelectionIndex(targetIndex);
       if (selectionIndex < 0 || this.getAvPlayState() !== "READY" || this.getCurrentAvPlayAudioTrackIndex() === targetIndex) {
@@ -335,6 +339,7 @@ export function createPlayerControllerMethods03() {
       }
       try {
         avplay.play?.();
+        this.notifyVetroAudioBridgePlay?.(null, { fromAutoStart: true });
         // AVPlay can report a startup error and still complete preparation. A
         // successful play call means that transient code must not remain fatal.
         this.lastPlaybackErrorCode = 0;

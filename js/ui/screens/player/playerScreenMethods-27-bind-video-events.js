@@ -66,6 +66,40 @@ export function createPlayerScreenMethods27() {
             this.updateLoadingVisibility();
           }
         ],
+        [
+          "vetroaudiobridgechanged",
+          (event) => {
+            const detail = event?.detail || {};
+            this.invalidateTrackDialogCaches();
+            this.applyAudioAmplification?.();
+            if (detail.fallbackReady) {
+              if (!this.userAudioTrackSelected) {
+                this.startupAudioPreferenceApplied = false;
+                this.startupAudioFallbackApplied = false;
+              }
+              this.refreshTrackDialogs();
+              if (
+                Number.isFinite(detail.embeddedIndex) &&
+                !PlayerController.tizenDtsAudioState &&
+                !(PlayerController.getAvPlayAudioTracks?.() || []).length
+              ) {
+                const fallbackIdx = this.getAudioEntries().findIndex(
+                  (entry) => Number(entry?.embeddedAudioTrackIndex) === Number(detail.embeddedIndex) && entry?.canTryAudioConversion
+                );
+                if (fallbackIdx >= 0) {
+                  this.applyAudioTrack(fallbackIdx, { automaticFallback: true });
+                }
+              }
+            } else {
+              this.renderAudioDialog();
+            }
+            this.renderSpeedDialog?.();
+            this.updateLoadingVisibility();
+            if (this.startupAudioGateActive || this.loadingVisible) {
+              this.scheduleLoadingCompletionCheck?.(0);
+            }
+          }
+        ],
         ["hlstrackschanged", onTrackListChanged],
         ["dashtrackschanged", onTrackListChanged]
       ];

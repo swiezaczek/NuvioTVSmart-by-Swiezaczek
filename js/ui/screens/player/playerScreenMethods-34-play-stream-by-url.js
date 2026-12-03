@@ -1,6 +1,7 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { LastPlaybackStore } from "../../../data/local/lastPlaybackStore.js";
+import { isVetroAudioBridgeEnabledAndConfigured } from "../../../platform/tizen/vetroAudioBridge.js";
 
 export function createPlayerScreenMethods34() {
   const {
@@ -8,11 +9,57 @@ export function createPlayerScreenMethods34() {
     shouldAllowNativePlaybackDuringStartupAudioGate,
     isExpiredStreamUrl,
     Environment,
+    localMediaTracksRepository,
     WEBOS_REMOTE_MKV_AUDIO_GATE_MAX_WAIT_MS,
     claimEngineFsPlayback
   } = internals;
 
   return {
+    async resolveTizenVetroAudioStartupHint(playbackUrl, sourceCandidate = null, mountToken = null) {
+      if (!Environment.isTizen() || this.isCurrentSourceAdaptiveManifest?.() || !isVetroAudioBridgeEnabledAndConfigured()) {
+        return null;
+      }
+      let startupTracks = Array.isArray(this.embeddedAudioTracks) ? this.embeddedAudioTracks : [];
+      if (
+        !startupTracks.length &&
+        this.isCurrentSourceLikelyMkv?.(playbackUrl, sourceCandidate) &&
+        typeof localMediaTracksRepository?.getTracks === "function"
+      ) {
+        try {
+          const rawTracks = await Promise.race([
+            localMediaTracksRepository.getTracks(playbackUrl, {
+              filename: this.getCurrentStreamFilenameHint?.()
+            }),
+            new Promise((resolve) => setTimeout(() => resolve([]), 900))
+          ]);
+          if (!this.isActiveMountToken(mountToken)) {
+            return null;
+          }
+          if (Array.isArray(rawTracks) && rawTracks.length) {
+            startupTracks = this.normalizeEmbeddedAudioTracks?.(rawTracks) || [];
+            if (startupTracks.length && !this.embeddedAudioTracks?.length) {
+              this.embeddedAudioTracks = startupTracks;
+              const probeUrl = this.getTrackProbeUrl?.() || String(playbackUrl || "").trim();
+              if (probeUrl && !this.lastEmbeddedTrackProbeUrl) {
+                this.lastEmbeddedTrackProbeUrl = probeUrl;
+              }
+            }
+          }
+        } catch (_) {
+          // Keep empty startupTracks so Shard /probe fallback can still inspect.
+        }
+      }
+      const resumePositionMs = Math.max(0, Math.round(Number(this.pendingPlaybackRestore?.timeSeconds || 0) * 1000));
+      return {
+        tracks: startupTracks,
+        preferredLanguages: this.getStartupPreferredAudioLanguageTargets?.() || [],
+        rememberedPreference: this.rememberedAudioTrackPreference || null,
+        filenameHint: this.getCurrentStreamFilenameHint?.() || "",
+        streamTitle: String(sourceCandidate?.title || sourceCandidate?.name || ""),
+        startPositionMs: resumePositionMs,
+        shouldProbeWithBridge: !startupTracks.length && Boolean(this.isCurrentSourceLikelyMkv?.(playbackUrl, sourceCandidate))
+      };
+    },
     async playStreamByUrl(
       streamUrl,
       {
@@ -358,6 +405,15 @@ export function createPlayerScreenMethods34() {
           // Let the player own the first manifest request. Some live providers
           // allow a single connection and reject the extra probe at startup.
           const playbackUrl = this.activePlaybackUrl;
+          if (Environment.isTizen() && !this.isCurrentSourceAdaptiveManifest?.() && isVetroAudioBridgeEnabledAndConfigured()) {
+            const vetroAudioStartupHint = await this.resolveTizenVetroAudioStartupHint(playbackUrl, sourceCandidate, mountToken);
+            if (!this.isActiveMountToken(mountToken)) {
+              return;
+            }
+            if (vetroAudioStartupHint) {
+              playbackContext.vetroAudioStartupHint = vetroAudioStartupHint;
+            }
+          }
           const playbackPromise = startPlayback(playbackUrl, playbackContext, {
             mountToken,
             sourceCandidate

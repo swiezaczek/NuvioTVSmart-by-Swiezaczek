@@ -24,7 +24,8 @@ export function registerPlaybackActionsPart01(model) {
     formatReuseCacheDuration,
     t,
     arePluginsSupported,
-    resetVetroTrailerResolverCircuitBreaker
+    resetVetroTrailerResolverCircuitBreaker,
+    resetVetroAudioBridgeCircuitBreaker
   } = internals;
   this.actionMap.set("playback:toggle:general", () => {
     this.toggleExpandedSection("playback", "general");
@@ -114,6 +115,11 @@ export function registerPlaybackActionsPart01(model) {
     if (nextEnabled) {
       resetVetroTrailerResolverCircuitBreaker?.();
     }
+  });
+  this.actionMap.set("playback:vetroLosslessAudio", () => {
+    const nextEnabled = PlayerSettingsStore.get().vetroLosslessAudioEnabled === false;
+    PlayerSettingsStore.set({ vetroLosslessAudioEnabled: nextEnabled });
+    resetVetroAudioBridgeCircuitBreaker?.();
   });
   this.actionMap.set("playback:skipIntro", () => {
     PlayerSettingsStore.set({ skipIntroEnabled: !PlayerSettingsStore.get().skipIntroEnabled });

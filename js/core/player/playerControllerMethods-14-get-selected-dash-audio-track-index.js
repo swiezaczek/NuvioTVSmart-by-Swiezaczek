@@ -150,6 +150,9 @@ export function createPlayerControllerMethods14() {
       return targetSpeed;
     },
     getSupportedPlaybackRates() {
+      if (this.isVetroAudioBridgeActive?.()) {
+        return [1];
+      }
       if (Platform.isTizen() && this.isUsingAvPlay()) {
         // AVPlay setSpeed() is trick play, not Android-style playback-speed
         // processing. It cannot guarantee that audio is tempo-adjusted with

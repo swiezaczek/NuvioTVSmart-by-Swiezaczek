@@ -177,7 +177,9 @@ export function createPlayerScreenMethods30() {
       }
       // Like a pending webOS selection, a Tizen DTS/TrueHD conversion keeps the
       // gate (and the logo) until the converted track is ready to play.
-      const pendingAudioSelection = Boolean(this.pendingWebOsAudioSelection || PlayerController.isTizenDtsAudioPreparing?.());
+      const pendingAudioSelection = Boolean(
+        this.pendingWebOsAudioSelection || PlayerController.isTizenDtsAudioPreparing?.() || PlayerController.isVetroAudioBridgePreparing?.()
+      );
       const readyState =
         typeof PlayerController.getPlaybackReadyState === "function"
           ? Number(PlayerController.getPlaybackReadyState() || 0)

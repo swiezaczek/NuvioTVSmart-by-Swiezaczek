@@ -58,6 +58,7 @@ export function createPlayerControllerMethods10() {
       this.avplaySeekRequestToken = seekToken;
       this.avplaySeekInFlight = true;
       this.stopAvPlayTickTimer();
+      this.notifyVetroAudioBridgeSeekStart?.(normalizedTargetMs);
 
       if (emitEvents) {
         this.avplayReady = false;
@@ -97,6 +98,9 @@ export function createPlayerControllerMethods10() {
           elapsedMs: Math.max(0, this.avplaySeekSettledAt - seekStartedAt)
         };
         this.refreshAvPlayTimeline();
+        this.notifyVetroAudioBridgeSeekSettled?.(Number(this.avplayCurrentTimeMs || normalizedTargetMs), {
+          success: Boolean(success)
+        });
         logTizenAvPlayDebug("Tizen AVPlay seek settled", {
           success: Boolean(success),
           targetMs: normalizedTargetMs,
@@ -214,6 +218,7 @@ export function createPlayerControllerMethods10() {
           timeoutMs: AVPLAY_SEEK_TIMEOUT_MS
         });
         this.cancelProgressSyncAfterSeek();
+        this.notifyVetroAudioBridgeError?.();
         this.teardownAvPlay();
         this.playbackEngine = "none";
         this.isPlaying = false;

@@ -287,11 +287,15 @@ export function createPlayerControllerMethods16() {
       if (!this.lifecycleBound) {
         this.lifecycleBound = true;
         this.lifecycleFlushHandler = () => {
+          this.stopVetroAudioBridge?.({ keepalive: true });
           this.flushCurrentProgress({ forceCloudSync: true });
         };
         this.visibilityFlushHandler = () => {
           if (document.visibilityState === "hidden") {
-            this.lifecycleFlushHandler?.();
+            this.suspendVetroAudioBridge?.({ keepalive: true });
+            this.flushCurrentProgress({ forceCloudSync: true });
+          } else if (document.visibilityState === "visible") {
+            this.resumeVetroAudioBridgeFromSuspend?.();
           }
           if (Platform.isTizen()) {
             this.syncTizenPlaybackKeepAwake?.();

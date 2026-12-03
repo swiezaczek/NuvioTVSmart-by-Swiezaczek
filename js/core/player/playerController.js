@@ -1,5 +1,6 @@
 import { createWebOsDtsAudioMethods } from "../../platform/webos/webosDtsAudioTranscoder.js";
 import { createTizenDtsAudioMethods } from "../../platform/tizen/tizenDtsAudioTranscoder.js";
+import { createVetroAudioBridgeMethods } from "../../platform/tizen/vetroAudioBridge.js";
 import { createWebOsExactSeekMethods } from "../../platform/webos/webosExactSeek.js";
 import { watchProgressRepository } from "../../data/repository/watchProgressRepository.js";
 import { watchedItemsRepository } from "../../data/repository/watchedItemsRepository.js";
@@ -378,6 +379,15 @@ export const PlayerController = {
   webOsPlaybackRateRequestToken: 0,
   webOsPlaybackRateCommandPromise: null,
   webOsPlaybackRateReapplyPromise: null,
+  vetroAudioBridgeState: null,
+  vetroAudioBridgeDisabledForNextAvPlay: false,
+  vetroAudioBridgeAvPlayAudioDisabled: false,
+  vetroAudioBridgeGainDb: 0,
+  vetroAudioBridgeStartupPrecheck: null,
+  vetroAudioBridgeProbedTracks: null,
+  vetroAudioBridgeReloadCancel: null,
+  vetroAudioBridgeSuspendedState: null,
+  vetroAudioBridgePendingStop: null,
   ...createPlayerControllerMethods01(),
   ...createPlayerControllerMethods02(),
   ...createPlayerControllerMethods03(),
@@ -400,5 +410,6 @@ export const PlayerController = {
   ...createPlayerControllerMethods20(),
   ...createWebOsDtsAudioMethods(),
   ...createTizenDtsAudioMethods(),
+  ...createVetroAudioBridgeMethods(),
   ...createWebOsExactSeekMethods()
 };

@@ -30,7 +30,8 @@ export function createPlayerScreenMethods20() {
         readyState < 3 ||
         PlayerController.isWebOsDtsAudioBuffering?.() ||
         PlayerController.webOsDtsAudioState?.cancelReload ||
-        PlayerController.isTizenDtsAudioBuffering?.()
+        PlayerController.isTizenDtsAudioBuffering?.() ||
+        PlayerController.isVetroAudioBridgeBuffering?.()
       );
     },
     syncNativePausedStateForPauseOverlay() {

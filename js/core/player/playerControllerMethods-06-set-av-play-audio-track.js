@@ -11,7 +11,7 @@ export function createPlayerControllerMethods06() {
 
   return {
     setAvPlayAudioTrack(trackIndex) {
-      if (!this.isUsingAvPlay()) {
+      if (!this.isUsingAvPlay() || this.isAvPlayAudioDisabledForVetroBridge?.()) {
         return false;
       }
       const targetIndex = this.resolveAvPlayAudioTrackIndex(trackIndex);
@@ -92,6 +92,9 @@ export function createPlayerControllerMethods06() {
       }
     },
     applyPendingAvPlayAudioTrackSelection() {
+      if (this.isAvPlayAudioDisabledForVetroBridge?.()) {
+        return false;
+      }
       const pendingIndex = Number(this.pendingAvPlayAudioTrackIndex);
       const desiredIndex = Number(this.desiredAvPlayAudioTrackIndex);
       const desiredActive =
@@ -137,6 +140,9 @@ export function createPlayerControllerMethods06() {
       }
     },
     retryPendingAvPlayStartupAudioTrackSelection() {
+      if (this.isAvPlayAudioDisabledForVetroBridge?.()) {
+        return false;
+      }
       const pendingIndex = Number(this.pendingAvPlayAudioTrackIndex);
       if (!Number.isFinite(pendingIndex) || pendingIndex < 0) {
         return false;

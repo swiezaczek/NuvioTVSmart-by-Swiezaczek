@@ -68,7 +68,9 @@ export function createPlayerScreenMethods40() {
 
         this.lastEmbeddedTrackProbeUrl = probeUrl;
         this.embeddedSubtitleTracks = canLoadSubtitleTracks ? this.normalizeEmbeddedSubtitleTracks(tracks) : [];
-        this.embeddedAudioTracks = canLoadAudioTracks ? this.normalizeEmbeddedAudioTracks(tracks) : [];
+        const normalizedAudioTracks = canLoadAudioTracks ? this.normalizeEmbeddedAudioTracks(tracks) : [];
+        this.embeddedAudioTracks =
+          normalizedAudioTracks.length || !preserveExistingTracks ? normalizedAudioTracks : this.embeddedAudioTracks;
         if (canLoadAudioTracks) {
           if (this.maybeReapplyTizenStartupAudioPreference({ includeWebOs: true })) {
             // The reset above must be followed by a real pass: the refresh path
