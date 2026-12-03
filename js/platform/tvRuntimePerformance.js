@@ -21,6 +21,15 @@ const WEBOS_RELEASE_YEARS = Object.freeze({
   6: 2021
 });
 let cachedProfile = null;
+// Set by the frame-pace watcher in app.js while the app runs: "full" when the
+// TV showed headroom, "constrained" when it fell behind. It overrides the
+// stored measurement and the RAM rule, never the generation rule.
+let sessionTier = null;
+
+export function setSessionTvTier(tier) {
+  sessionTier = tier === "full" || tier === "constrained" ? tier : null;
+  cachedProfile = null;
+}
 
 function parseVersionParts(value) {
   const match = String(value || "")
@@ -160,17 +169,27 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
   // because hardwareConcurrency would flag almost every TV.
   const lowMemoryTv = isLowMemoryDevice(getDeviceMemoryGb());
   // What the TV was measured to deliver decides after its generation does:
-  // see tvAdaptiveTier.js. When forced to "full", bypass legacy, low-memory,
-  // and measured-slow rules unconditionally so flagship sets can pin full mode.
+  // see tvAdaptiveTier.js. In auto mode, sessionTier overrides the stored
+  // measurement and the RAM rule (never the generation rule). When forced to
+  // "full" via nuvio.debug.forceTvTier, bypass legacy, low-memory, and
+  // measured-slow rules unconditionally so flagship sets can pin full mode.
   const forcedTier = readForcedTvTier();
   const appVersion = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
   const isMeasuredSlow =
-    forcedTier === "full" ? false : readMeasuredTvTier(appVersion) === "constrained";
+    forcedTier === "full"
+      ? false
+      : sessionTier === "constrained" ||
+        (sessionTier !== "full" && readMeasuredTvTier(appVersion) === "constrained");
   const legacyRuntime = forcedTier === "full" ? false : isLegacyTvRuntime;
   const isPerformanceConstrained =
     forcedTier === "full"
       ? false
-      : Boolean(forcedTier === "constrained" || legacyRuntime || lowMemoryTv || isMeasuredSlow);
+      : Boolean(
+          forcedTier === "constrained" ||
+          legacyRuntime ||
+          (lowMemoryTv && sessionTier !== "full") ||
+          isMeasuredSlow
+        );
 
   cachedProfile = Object.freeze({
     isTvRuntime: true,

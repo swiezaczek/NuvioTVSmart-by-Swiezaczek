@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  clearMeasuredTvTier,
   createFramePaceMonitor,
   readForcedTvTier,
   readMeasuredTvTier,
@@ -11,7 +12,8 @@ function memoryStorage() {
   const values = new Map();
   return {
     getItem: (key) => (values.has(key) ? values.get(key) : null),
-    setItem: (key, value) => values.set(key, String(value))
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key)
   };
 }
 
@@ -71,8 +73,67 @@ test("a measured tier only applies to the build that measured it", () => {
   const storage = memoryStorage();
   assert.equal(readMeasuredTvTier("1.0.0", storage), null);
   storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0", lostMs: 119 }, storage);
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0", lostMs: 119 }, storage);
   assert.equal(readMeasuredTvTier("1.0.0", storage), "constrained");
   assert.equal(readMeasuredTvTier("1.0.1", storage), null);
+});
+
+test("one slow session does not carry over to the next launch", () => {
+  const storage = memoryStorage();
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0", lostMs: 119 }, storage, 1000);
+  assert.equal(readMeasuredTvTier("1.0.0", storage, 2000), null);
+  // A record from before sessions were counted is one slow session.
+  storage.setItem(
+    "nuvio.tvMeasuredTier",
+    JSON.stringify({ tier: "constrained", appVersion: "1.0.0", at: 1000 })
+  );
+  assert.equal(readMeasuredTvTier("1.0.0", storage, 2000), null);
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0", lostMs: 119 }, storage, 1500);
+  assert.equal(readMeasuredTvTier("1.0.0", storage, 2000), "constrained");
+});
+
+test("a confirmed slow tier is measured again after a week, and a steady session clears it", () => {
+  const storage = memoryStorage();
+  const week = 7 * 24 * 60 * 60 * 1000;
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0" }, storage, 0);
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0" }, storage, 10);
+  assert.equal(readMeasuredTvTier("1.0.0", storage, week - 1), "constrained");
+  assert.equal(readMeasuredTvTier("1.0.0", storage, week + 10), null);
+  // Slow again on the re-check: constrained for another week at once.
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.0.0" }, storage, week + 20);
+  assert.equal(readMeasuredTvTier("1.0.0", storage, week + 30), "constrained");
+  clearMeasuredTvTier(storage);
+  assert.equal(readMeasuredTvTier("1.0.0", storage, week + 30), null);
+});
+
+test("a TV that holds its frame rate is reported steady once", () => {
+  for (const consecutiveSlowWindows of [1, 2]) {
+    let clock = 60000;
+    const queue = [];
+    let steady = 0;
+    const monitor = createFramePaceMonitor({
+      onSteady: () => (steady += 1),
+      policy: {
+        windowMs: 350,
+        sampleKeys: 12,
+        frameMs: 16.7,
+        lateFrameMs: 25,
+        slowLostMs: 60,
+        consecutiveSlowWindows,
+        warmupMs: 0
+      },
+      now: () => clock,
+      requestFrame: (callback) => queue.push(callback)
+    });
+    for (let key = 0; key < 60; key += 1) {
+      monitor.noteKey();
+      while (queue.length) {
+        clock += 17;
+        queue.shift()();
+      }
+    }
+    assert.equal(steady, 1);
+  }
 });
 
 test("the forced tier accepts only known values and survives broken storage", () => {
@@ -88,4 +149,50 @@ test("the forced tier accepts only known values and survives broken storage", ()
   };
   assert.equal(readForcedTvTier(broken), null);
   assert.equal(readMeasuredTvTier("1.0.0", broken), null);
+});
+
+test("a recovery watch reports steady only after calm windows, and never slow", () => {
+  let clock = 0;
+  const queue = [];
+  let steady = 0;
+  let slow = 0;
+  const monitor = createFramePaceMonitor({
+    onSteady: () => (steady += 1),
+    onSlow: () => (slow += 1),
+    policy: {
+      windowMs: 350,
+      sampleKeys: 12,
+      frameMs: 16.7,
+      lateFrameMs: 25,
+      slowLostMs: Infinity,
+      steadyLostMs: 15,
+      steadyWindows: 4,
+      consecutiveSlowWindows: 2,
+      warmupMs: 0
+    },
+    now: () => clock,
+    requestFrame: (callback) => queue.push(callback)
+  });
+  const press = (keys, frameMs) => {
+    for (let key = 0; key < keys; key += 1) {
+      monitor.noteKey();
+      while (queue.length) {
+        clock += frameMs;
+        queue.shift()();
+      }
+    }
+  };
+  // Lagging under load: stays demoted however long it lasts.
+  press(48, 45);
+  assert.deepEqual([steady, slow], [0, 0]);
+  // Three calm windows, then one busy one: the streak starts over.
+  press(36, 17);
+  press(12, 45);
+  press(36, 17);
+  assert.equal(steady, 0);
+  press(12, 17);
+  assert.equal(steady, 1);
+  monitor.stop();
+  monitor.noteKey();
+  assert.equal(queue.length, 0);
 });

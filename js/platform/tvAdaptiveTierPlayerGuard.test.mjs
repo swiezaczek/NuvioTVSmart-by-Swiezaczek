@@ -33,7 +33,7 @@ function loadTvRuntimeModule({
     .replace(/^import[\s\S]*?;\r?\n/gm, "")
     .replace(/^export /gm, "");
   return vm.runInNewContext(
-    `${source}\n;({ getTvRuntimePerformanceProfile, resetTvRuntimePerformanceProfile })`,
+    `${source}\n;({ getTvRuntimePerformanceProfile, resetTvRuntimePerformanceProfile, setSessionTvTier })`,
     {
       __NUVIO_APP_VERSION__: appVersion,
       Platform: {
@@ -144,6 +144,7 @@ function createWatchTvFramePaceHarness({
     requestAnimationFrame: (cb) => rafQueue.push(cb),
     getTvRuntimePerformanceProfile: runtime.getTvRuntimePerformanceProfile,
     resetTvRuntimePerformanceProfile: runtime.resetTvRuntimePerformanceProfile,
+    setSessionTvTier: runtime.setSessionTvTier,
     clearMeasuredTvTier: () => clearMeasuredTvTier(storage),
     readForcedTvTier: () => readForcedTvTier(storage),
     storeMeasuredTvTier: (payload) => storeMeasuredTvTier(payload, storage),
@@ -432,6 +433,7 @@ test("createFramePaceMonitor consecutiveSlowWindows hysteresis resets on a smoot
 test("clearMeasuredTvTier removes stored nuvio.tvMeasuredTier and tolerates broken storage", () => {
   const storage = memoryStorage();
   storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 136 }, storage);
+  storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 136 }, storage);
   assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
   clearMeasuredTvTier(storage);
   assert.equal(readMeasuredTvTier("1.5.0", storage), null);
@@ -549,21 +551,54 @@ test("modern Samsung Tizen (Tizen 9.0 / M120 / 2GB) in Auto mode filters false t
   assert.equal(harness.sandbox.__NUVIO_FRAME_PACE__.getStats().slowWindowStreak, 0);
   assert.equal(storage.getItem("nuvio.tvMeasuredTier"), null);
 
-  // 2 consecutive genuine slow directional Home windows (> 90ms) -> demotes cleanly.
+  // 2 consecutive genuine slow directional Home windows (> 90ms) -> demotes for this session and starts recovery watch.
   for (let windowIdx = 0; windowIdx < 2; windowIdx += 1) {
     for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
       harness.driveSlowWindowKey(700, 120);
     }
   }
 
-  assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
+  const storedAfterOneSession = JSON.parse(storage.getItem("nuvio.tvMeasuredTier"));
+  assert.equal(storedAfterOneSession?.tier, "constrained");
+  assert.equal(storedAfterOneSession?.slowSessions, 1);
+  assert.equal(
+    readMeasuredTvTier("1.5.0", storage),
+    null,
+    "single slow session does not lock next launch"
+  );
   assert.equal(harness.getApplyPerformanceModeCalls(), 1);
   assert.equal(harness.warnings.length, 1);
-  assert.equal(harness.listeners.size, 0, "detaches keydown listener after demotion");
+  assert.equal(
+    harness.listeners.size,
+    1,
+    "keeps keydown listener attached so recovery can measure calm windows"
+  );
   assert.equal(
     harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
     true,
     "modern Tizen in Auto mode moves to constrained after sustained slow Home windows"
+  );
+
+  // Wait past recovery warmup, then 2 calm directional Home windows (lostMs <= 15ms) restore the full profile.
+  harness.advanceTime(25000);
+  for (let windowIdx = 0; windowIdx < 2; windowIdx += 1) {
+    for (let keyIdx = 0; keyIdx < TV_FRAME_PACE_POLICY.sampleKeys; keyIdx += 1) {
+      harness.advanceTime(700);
+      harness.dispatchKey({ keyCode: 40, key: "ArrowDown" });
+      harness.advanceTime(20);
+      harness.rafQueue.shift()(harness.getTime());
+      while (harness.rafQueue.length) {
+        harness.advanceTime(16.7);
+        harness.rafQueue.shift()(harness.getTime());
+      }
+    }
+  }
+  assert.equal(harness.getApplyPerformanceModeCalls(), 2);
+  assert.equal(harness.warnings.length, 2);
+  assert.equal(
+    harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
+    false,
+    "calm recovery windows restore the full profile in the same session"
   );
 });
 
@@ -575,6 +610,7 @@ test("forcedTier full clears stale nuvio.tvMeasuredTier, overrides legacy/low-me
     const storage = memoryStorage({
       "nuvio.debug.forceTvTier": "full"
     });
+    storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 220 }, storage);
     storeMeasuredTvTier({ tier: "constrained", appVersion: "1.5.0", lostMs: 220 }, storage);
 
     const harness = createWatchTvFramePaceHarness({
@@ -729,9 +765,18 @@ test("modern webOS ignores non-directional keys, modals, sidebar, trailers, burs
     }
   }
 
-  assert.equal(readMeasuredTvTier("1.5.0", storage), "constrained");
+  assert.equal(
+    JSON.parse(storage.getItem("nuvio.tvMeasuredTier"))?.slowSessions,
+    1,
+    "single slow session records 1 slow session"
+  );
+  assert.equal(readMeasuredTvTier("1.5.0", storage), null);
   assert.equal(harness.getApplyPerformanceModeCalls(), 1);
-  assert.equal(harness.listeners.size, 0, "detaches keydown listener after demotion");
+  assert.equal(
+    harness.listeners.size,
+    1,
+    "keeps keydown listener attached after demotion for recovery"
+  );
   assert.equal(
     harness.runtime.getTvRuntimePerformanceProfile().isPerformanceConstrained,
     true,

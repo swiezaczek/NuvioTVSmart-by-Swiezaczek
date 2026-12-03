@@ -32,7 +32,7 @@ import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
 import { PluginServiceClient } from "./platform/pluginServiceClient.js";
 import {
   getTvRuntimePerformanceProfile,
-  resetTvRuntimePerformanceProfile
+  setSessionTvTier
 } from "./platform/tvRuntimePerformance.js";
 import {
   clearMeasuredTvTier,
@@ -305,9 +305,14 @@ function applyPerformanceMode() {
   );
 }
 
-// A TV on the full profile is watched after directional Home D-pad presses;
-// sets that cannot hold their frame rate across sustained windows are moved to
-// the constrained profile, unless pinned to "full" via nuvio.debug.forceTvTier.
+// Every TV of a modern generation is watched after directional Home D-pad
+// presses, at the cost of one 350 ms frame count per key (unless pinned to
+// "full" via nuvio.debug.forceTvTier). A TV that falls behind for two windows
+// of twelve keys loses the effect set; once the same windows, measured without
+// it, stay calm it gets it back. Each fall back in a session doubles the calm
+// stretch needed before the next try, so a TV that cannot hold the effects
+// does not flip between the two. Launches start from the stored measurement
+// (tvAdaptiveTier.js), which a steady session clears.
 function watchTvFramePace() {
   const profile = getTvRuntimePerformanceProfile();
   if (!profile.isTvRuntime) {
@@ -318,7 +323,7 @@ function watchTvFramePace() {
     clearMeasuredTvTier();
     return;
   }
-  if (profile.isPerformanceConstrained) {
+  if (profile.isLegacyTvRuntime || forcedTier === "constrained") {
     return;
   }
   const FAST_BURST_KEY_GAP_MS = 600;
@@ -327,13 +332,6 @@ function watchTvFramePace() {
   let burstSuppressUntil = 0;
   const nowMs = () =>
     typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now();
-  let onKeyDown = null;
-  const detachListener = () => {
-    if (onKeyDown) {
-      document.removeEventListener("keydown", onKeyDown, true);
-      onKeyDown = null;
-    }
-  };
   const isDirectionalDpadEvent = (event) => {
     const code = Number(event?.keyCode || event?.which || 0);
     if (code >= 37 && code <= 40) {
@@ -417,37 +415,78 @@ function watchTvFramePace() {
     maxFrameIntervalMs: 250,
     sampleMaxAgeMs: 30000
   };
-  const monitor = createFramePaceMonitor({
-    shouldSample: shouldSampleFramePace,
-    policy: pacePolicy,
-    onSlow: (lostMs) => {
-      detachListener();
-      storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
-      resetTvRuntimePerformanceProfile();
-      applyPerformanceMode();
-      console.warn(`TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`);
-    }
-  });
-  // Readable from the remote inspector when a set's tier is in question.
-  globalThis.__NUVIO_FRAME_PACE__ = monitor;
-  onKeyDown = (event) => {
-    if (!shouldSampleHomeRoute() || !isDirectionalDpadEvent(event)) {
-      return;
-    }
-    const now = nowMs();
-    const isFastRepeatOrBurst =
-      Boolean(event?.repeat) || (lastHomeKeyAt > 0 && now - lastHomeKeyAt < FAST_BURST_KEY_GAP_MS);
-    lastHomeKeyAt = now;
-    if (isFastRepeatOrBurst) {
-      burstSuppressUntil = now + FAST_BURST_SUPPRESS_MS;
-      return;
-    }
-    if (!isHomePaceContextClear()) {
-      return;
-    }
-    monitor.noteKey();
+  let monitor = null;
+  let demotions = 0;
+  let storedSlowSession = false;
+  const setTier = (tier) => {
+    setSessionTvTier(tier);
+    applyPerformanceMode();
   };
-  document.addEventListener("keydown", onKeyDown, true);
+  const watchFull = (warmupMs) => {
+    monitor = createFramePaceMonitor({
+      shouldSample: shouldSampleFramePace,
+      policy: { ...pacePolicy, warmupMs },
+      onSlow: (lostMs) => {
+        demotions += 1;
+        if (!storedSlowSession) {
+          storedSlowSession = true;
+          storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
+        }
+        setTier("constrained");
+        console.warn(`TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)`);
+        watchRecovery();
+      },
+      onSteady: () => clearMeasuredTvTier()
+    });
+    // Readable from the remote inspector when a set's tier is in question.
+    globalThis.__NUVIO_FRAME_PACE__ = monitor;
+  };
+  const watchRecovery = () => {
+    const recovery = createFramePaceMonitor({
+      shouldSample: shouldSampleFramePace,
+      policy: {
+        ...pacePolicy,
+        slowLostMs: Infinity,
+        steadyLostMs: TV_FRAME_PACE_POLICY.recoverLostMs,
+        steadyWindows: Math.min(8, 2 * 2 ** Math.max(0, demotions - 1))
+      },
+      onSteady: () => {
+        recovery.stop();
+        setTier("full");
+        console.warn("TV moved back to the full profile");
+        watchFull(0);
+      }
+    });
+    monitor = recovery;
+    globalThis.__NUVIO_FRAME_PACE__ = monitor;
+  };
+  if (profile.isPerformanceConstrained) {
+    watchRecovery();
+  } else {
+    watchFull(TV_FRAME_PACE_POLICY.warmupMs);
+  }
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (!shouldSampleHomeRoute() || !isDirectionalDpadEvent(event)) {
+        return;
+      }
+      const now = nowMs();
+      const isFastRepeatOrBurst =
+        Boolean(event?.repeat) ||
+        (lastHomeKeyAt > 0 && now - lastHomeKeyAt < FAST_BURST_KEY_GAP_MS);
+      lastHomeKeyAt = now;
+      if (isFastRepeatOrBurst) {
+        burstSuppressUntil = now + FAST_BURST_SUPPRESS_MS;
+        return;
+      }
+      if (!isHomePaceContextClear()) {
+        return;
+      }
+      monitor?.noteKey();
+    },
+    true
+  );
 }
 
 function scheduleAfterFirstHomePaint(task, { delayMs = 0, idleTimeoutMs = 1500, fallbackMs } = {}) {
