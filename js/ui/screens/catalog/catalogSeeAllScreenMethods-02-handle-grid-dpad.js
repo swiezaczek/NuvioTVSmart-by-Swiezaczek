@@ -21,7 +21,7 @@ export function createCatalogSeeAllScreenMethods02() {
     scrollNodeIntoContainerView
   } = internals;
 
-  return {
+  const methods = {
     handleGridDpad(event) {
       const code = Number(event?.keyCode || 0);
       const direction = code === 38 ? "up" : code === 40 ? "down" : code === 37 ? "left" : code === 39 ? "right" : null;
@@ -348,9 +348,11 @@ export function createCatalogSeeAllScreenMethods02() {
       this.invalidateNavRowCache?.();
       const descriptor = this.params || {};
       const title = descriptor.catalogName || "Catalog";
-      const renderItems = this.getCatalogRenderItems();
+      const renderItems =
+        typeof this.getCatalogRenderItems === "function" ? this.getCatalogRenderItems() : methods.getCatalogRenderItems.call(this);
+      const renderCard = typeof this.renderCatalogCard === "function" ? this.renderCatalogCard : methods.renderCatalogCard;
       const cards = renderItems.length
-        ? renderItems.map((item, index) => this.renderCatalogCard(item, index, descriptor)).join("")
+        ? renderItems.map((item, index) => renderCard.call(this, item, index, descriptor)).join("")
         : `<div class="seeall-empty">${escapeHtml(t("catalog_see_all_empty_title", {}, "No items available"))}</div>`;
 
       this.container.innerHTML = `
@@ -366,7 +368,11 @@ export function createCatalogSeeAllScreenMethods02() {
             <section class="seeall-grid">
               ${cards}
             </section>
-            ${this.renderCatalogLoadingMarkup()}
+            ${
+              typeof this.renderCatalogLoadingMarkup === "function"
+                ? this.renderCatalogLoadingMarkup()
+                : methods.renderCatalogLoadingMarkup.call(this)
+            }
           </div>
         `;
 
@@ -442,4 +448,5 @@ export function createCatalogSeeAllScreenMethods02() {
       );
     }
   };
+  return methods;
 }

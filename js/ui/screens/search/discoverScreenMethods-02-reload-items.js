@@ -285,6 +285,10 @@ export function createDiscoverScreenMethods02() {
         subtitleNode.textContent = nextContextLabel;
       }
       const gridNode = this.container.querySelector("#discoverGridMount");
+      const landscapePostersEnabled = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
+      if (gridNode instanceof HTMLElement) {
+        gridNode.classList.toggle("discover-grid-landscape", landscapePostersEnabled);
+      }
       const renderItems = this.getDiscoverRenderItems();
       const state = this._discoverRenderedGridState;
       const catalogKey = String(selectedCatalog?.key || "");
@@ -298,6 +302,7 @@ export function createDiscoverScreenMethods02() {
         state.catalogKey === catalogKey &&
         state.genre === genre &&
         state.posterLabelsEnabled === posterLabelsEnabled &&
+        state.landscapePostersEnabled === landscapePostersEnabled &&
         state.renderedCount > 0 &&
         gridNode.children.length === state.renderedCount &&
         renderItems.length >= state.renderedCount &&
@@ -333,6 +338,7 @@ export function createDiscoverScreenMethods02() {
                 catalogKey,
                 genre,
                 posterLabelsEnabled,
+                landscapePostersEnabled,
                 renderedCount: renderItems.length,
                 firstItem: renderItems[0],
                 lastItem: renderItems[renderItems.length - 1]

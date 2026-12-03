@@ -20,6 +20,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
     normalizeParentalWarnings
   } = internals;
   this.livePlaybackLatched = false;
+  this.livePlaybackAvPlayProbeKey = null;
+  this.livePlaybackAvPlayProbeRetryAt = 0;
   this.liveDurationGrowth = null;
   this.liveWatchClock = new LivePlaybackWatchClock();
   this.subtitles = [];
@@ -300,8 +302,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.skipIntroSuppressedKey = "";
   this.skipIntroSuppressedUntil = 0;
   this.lastActionOverlayBottomPx = null;
-  this.lastActionOverlayMeasureKey = "";
-  this.lastActionOverlayRoot = null;
+  this.playerActionOverlayLayoutKey = null;
+  this.playerActionOverlaySettle = null;
   this.subtitleSelectionTimer = null;
   this.subtitleSelectionToken = 0;
   this.subtitleLoadToken = 0;
@@ -403,6 +405,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.tickTimer = null;
   this.uiTickPendingTimer = null;
   this.lastUiTickAt = 0;
+  this.lastSlowUiTickAt = 0;
+  this.lastSlowUiTickStateKey = "";
   this.skipIntervalCheckTimer = null;
   this.skipIntervalsRequestToken = Number(this.skipIntervalsRequestToken || 0);
   this.videoListeners = [];

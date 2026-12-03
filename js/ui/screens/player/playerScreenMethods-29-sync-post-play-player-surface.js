@@ -1,6 +1,6 @@
 import { LiveDurationGrowth, isLivePlayback, nextLiveDurationGrowth } from "./livePlaybackUi.js";
 import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
-import { CONTROLS_HIDE_TRANSITION_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
+import { CONTROLS_HIDE_TRANSITION_MS, OVERLAY_LAYOUT_SETTLE_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
@@ -872,36 +872,33 @@ export function createPlayerScreenMethods29() {
       }
 
       if (!this.controlsVisible || this.isExternalFrameMode()) {
-        if (this.lastActionOverlayBottomPx !== null || this.lastActionOverlayMeasureKey) {
+        if (this.playerActionOverlayLayoutKey !== "hidden") {
           root.style.removeProperty("--player-action-controls-open-bottom");
+          this.playerActionOverlayLayoutKey = "hidden";
+          this.playerActionOverlaySettle = null;
         }
         this.lastActionOverlayBottomPx = null;
-        this.lastActionOverlayMeasureKey = "";
-        this.lastActionOverlayRoot = null;
         return;
       }
 
-      const viewportWidth = Math.max(0, Math.round(Number(globalThis.window?.innerWidth || root.clientWidth || 0)));
-      const viewportHeight = Math.max(0, Math.round(Number(globalThis.window?.innerHeight || root.clientHeight || 0)));
-      const badgesVisible = Boolean(this.uiRefs?.playbackBadges && !this.uiRefs.playbackBadges.hidden);
-      const chapterVisible = Boolean(this.uiRefs?.chapterTitle && !this.uiRefs.chapterTitle.classList?.contains?.("hidden"));
-      const progressHidden = Boolean(this.uiRefs?.progressShell?.classList?.contains?.("hidden"));
-      const progressFocused = Boolean(this.uiRefs?.progressShell?.classList?.contains?.("focused"));
-      const measureKey = [
-        this.renderedControlSignature || "",
-        badgesVisible ? 1 : 0,
-        chapterVisible ? 1 : 0,
-        progressHidden ? 1 : 0,
-        progressFocused ? 1 : 0,
-        viewportWidth,
-        viewportHeight
+      // The playback tick runs this several times a second, but the controls
+      // bar only changes size when its buttons, title, focus, orientation or
+      // viewport change. Reuse the last measurement instead of forcing two
+      // layout reads on every tick, but refresh once after its transition ends.
+      const layoutKey = [
+        String(this.renderedControlSignature || ""),
+        String(this.params?.playerTitle || ""),
+        String(this.params?.playerSubtitle || ""),
+        String(this.params?.playerEpisodeTitle || ""),
+        String(this.controlFocusZone || ""),
+        this.livePlaybackLatched ? 1 : 0,
+        this.postPlayVisibleForLayout ? 1 : 0,
+        Number(globalThis.innerWidth || 0),
+        Number(globalThis.innerHeight || 0)
       ].join("|");
-      if (
-        this.lastActionOverlayRoot === root &&
-        this.lastActionOverlayMeasureKey === measureKey &&
-        Number.isFinite(this.lastActionOverlayBottomPx) &&
-        this.lastActionOverlayBottomPx > 0
-      ) {
+      const now = Date.now();
+      const layoutSettle = this.playerActionOverlaySettle;
+      if (layoutKey === this.playerActionOverlayLayoutKey && (!layoutSettle || layoutSettle.settled || now < layoutSettle.until)) {
         return;
       }
 
@@ -909,8 +906,13 @@ export function createPlayerScreenMethods29() {
       if (!Number.isFinite(measuredBottom) || measuredBottom <= 0) {
         return;
       }
-      this.lastActionOverlayRoot = root;
-      this.lastActionOverlayMeasureKey = measureKey;
+      const layoutChanged = layoutKey !== this.playerActionOverlayLayoutKey;
+      this.playerActionOverlayLayoutKey = layoutKey;
+      if (!layoutChanged && layoutSettle && now >= layoutSettle.until) {
+        layoutSettle.settled = true;
+      } else {
+        this.playerActionOverlaySettle = { until: now + OVERLAY_LAYOUT_SETTLE_MS, settled: false };
+      }
       if (Math.abs(Number(this.lastActionOverlayBottomPx || 0) - measuredBottom) < 1) {
         return;
       }
@@ -1083,6 +1085,8 @@ export function createPlayerScreenMethods29() {
     },
     resetLivePlaybackState() {
       this.livePlaybackLatched = false;
+      this.livePlaybackAvPlayProbeKey = null;
+      this.livePlaybackAvPlayProbeRetryAt = 0;
       this.liveDurationGrowth = new LiveDurationGrowth();
       // Keep the controller flag until the next tick: playStreamByUrl() runs
       // before the outgoing stream's final flush, which must still see whether

@@ -26,7 +26,7 @@ export function createDiscoverScreenMethods01() {
   const DISCOVER_ITEM_WINDOW_SIZE = 40;
   const DISCOVER_ITEM_WINDOW_AHEAD = 8;
 
-  return {
+  const methods = {
     clearClosingPicker() {
       if (this.closingPickerTimer) {
         clearTimeout(this.closingPickerTimer);
@@ -111,7 +111,7 @@ export function createDiscoverScreenMethods01() {
     },
     captureRouteState() {
       this.captureViewState();
-      return {
+      const methods = {
         selectedType: String(this.selectedType || "movie"),
         catalogs: Array.isArray(this.catalogs) ? [...this.catalogs] : [],
         selectedCatalogKey: String(this.selectedCatalogKey || ""),
@@ -356,9 +356,24 @@ export function createDiscoverScreenMethods01() {
         : allItems;
     },
     renderDiscoverCard(rawItem, index, selectedCatalog = null) {
-      const item = customPosterForItem(rawItem, "search");
+      // Android's Landscape Poster Mode applies to Discover too, not only Home.
+      const forceLandscape = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
+      const isLandscape =
+        forceLandscape ||
+        String(rawItem?.posterShape || "")
+          .trim()
+          .toLowerCase() === "landscape";
+      const item = customPosterForItem(rawItem, "search", isLandscape ? "landscape" : "poster");
+      // Android uses the backdrop family when Landscape Poster Mode
+      // forces a portrait item wide, and the addon's own poster when
+      // only that item declares itself landscape.
+      const cardImage = isLandscape
+        ? forceLandscape
+          ? item.landscapePoster || item.background || item.backdrop || item.poster
+          : item.poster || item.landscapePoster || item.background || item.backdrop
+        : item.poster;
       return `
-                  <article class="discover-card seeall-card focusable"
+                  <article class="discover-card seeall-card focusable${isLandscape ? " is-landscape" : ""}"
                             data-action="openDetail"
                             data-item-id="${escapeHtml(item.id || "")}"
                             data-item-type="${escapeHtml(item.type || selectedCatalog?.type || "movie")}"
@@ -373,8 +388,8 @@ export function createDiscoverScreenMethods01() {
                             data-item-index="${index}">
                      <div class="seeall-card-poster-wrap">
                        ${
-                         item.poster
-                           ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item)} data-src="${escapeHtml(item.poster)}" alt="" loading="lazy" decoding="async" />`
+                         cardImage
+                           ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item, isLandscape && forceLandscape)} data-src="${escapeHtml(cardImage)}" alt="" loading="lazy" decoding="async" />`
                            : `<div class="seeall-card-poster placeholder"></div>`
                        }
                        ${isTitleItemWatched(item, this.watchedTitleIds) ? renderTitleWatchedBadge() : ""}
@@ -390,9 +405,15 @@ export function createDiscoverScreenMethods01() {
                    </article>
                  `;
     },
-    renderDiscoverCards(selectedCatalog = null, renderItems = this.getDiscoverRenderItems()) {
-      return renderItems.length
-        ? renderItems.map((item, index) => this.renderDiscoverCard(item, index, selectedCatalog)).join("")
+    renderDiscoverCards(selectedCatalog = null, renderItems = null) {
+      const items = Array.isArray(renderItems)
+        ? renderItems
+        : typeof this.getDiscoverRenderItems === "function"
+          ? this.getDiscoverRenderItems()
+          : methods.getDiscoverRenderItems.call(this);
+      const renderCard = typeof this.renderDiscoverCard === "function" ? this.renderDiscoverCard : methods.renderDiscoverCard;
+      return items.length
+        ? items.map((item, index) => renderCard.call(this, item, index, selectedCatalog)).join("")
         : `<div class="seeall-empty">${escapeHtml(t("catalog_see_all_empty_title", {}, "No items available"))}</div>`;
     },
     maybeExpandRenderedItems(index) {
@@ -426,4 +447,5 @@ export function createDiscoverScreenMethods01() {
         : "";
     }
   };
+  return methods;
 }

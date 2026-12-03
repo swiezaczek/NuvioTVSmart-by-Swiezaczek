@@ -61,6 +61,7 @@ test("syncPlayerActionOverlayOffset caches measurements across ticks until contr
       nextLiveDurationGrowth: () => ({}),
       focusWithoutScroll: () => {},
       CONTROLS_HIDE_TRANSITION_MS: 200,
+      OVERLAY_LAYOUT_SETTLE_MS: 320,
       syncHtmlSubtitleClearance: () => {}
     }
   );
@@ -79,8 +80,8 @@ test("syncPlayerActionOverlayOffset caches measurements across ticks until contr
     controlsVisible: true,
     renderedControlSignature: "sig-1",
     lastActionOverlayBottomPx: null,
-    lastActionOverlayMeasureKey: "",
-    lastActionOverlayRoot: null,
+    playerActionOverlayLayoutKey: null,
+    playerActionOverlaySettle: null,
     isExternalFrameMode: () => false,
     measurePlayerActionOverlayOffset: () => {
       measureCalls += 1;
@@ -779,6 +780,7 @@ test("webOS exact seek does not leak keyframe audio or stay muted when startup a
     emitVideoEvent() {},
     cancelProgressSyncAfterSeek() {},
     syncWebOsPlaybackKeepAwake() {},
+    syncPlaybackKeepAwake() {},
     scheduleProgressSyncAfterSeek() {}
   };
 
@@ -868,6 +870,7 @@ test("staged webOS native playback continues when proxy rewrites currentPlayback
       playAttempted = true;
     },
     syncWebOsPlaybackKeepAwake() {},
+    syncPlaybackKeepAwake() {},
     startProgressSaving() {
       progressStarted = true;
     }
