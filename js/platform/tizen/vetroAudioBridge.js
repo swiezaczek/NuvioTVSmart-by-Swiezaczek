@@ -1766,6 +1766,7 @@ export function createVetroAudioBridgeMethods() {
         state.active = true;
         this.clearVetroAudioBridgeFailure?.(state.embeddedIndex, state.originalUrl);
         state.preparing = false;
+        scheduleSyncLoop(this, state);
 
         const avplayState = String(this.getAvPlayState?.() || "").toUpperCase();
         const shouldPlayNow = Boolean(
