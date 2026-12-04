@@ -272,6 +272,25 @@ export function readStreamMetadataHdrHint(screen) {
   return true;
 }
 
+export function isUnconfirmedHdrCapableAvPlay(controller) {
+  if (!controller?.isUsingAvPlay?.() || controller.avplaySeekInFlight || (!controller.avplayReady && !controller.avplayPreparedHandled)) {
+    return false;
+  }
+  try {
+    const info = readPlaybackMediaInfo(controller);
+    if (Array.isArray(info.hdr)) {
+      return false;
+    }
+    const codec = String(info.videoCodec || "").trim();
+    if (!codec) {
+      return true;
+    }
+    return HDR_CAPABLE_CODEC.test(codec);
+  } catch (_) {
+    return false;
+  }
+}
+
 // AVPlay and <video> expose no colour info, so an HDR-capable codec takes its dynamic range from the filename.
 export function metadataDynamicRange(videoCodec, metadata = []) {
   if (!HDR_CAPABLE_CODEC.test(String(videoCodec || ""))) return [];
@@ -360,11 +379,11 @@ export function readPlaybackHdrStatus(screen, controller) {
   try {
     const playbackEngine = String(controller.playbackEngine || "");
     const usingAvPlay = Boolean(controller.isUsingAvPlay?.());
-    if (playbackEngine.endsWith("avplay") && (!usingAvPlay || controller.avplayReady === false)) {
+    if (playbackEngine.endsWith("avplay") && (!usingAvPlay || controller.avplayReady === false || controller.avplaySeekInFlight)) {
       return { isHdr: false, confirmed: false, ready: false };
     }
     if (usingAvPlay) {
-      if (controller.avplayReady === false) {
+      if (controller.avplayReady === false || controller.avplaySeekInFlight) {
         return { isHdr: false, confirmed: false, ready: false };
       }
       const streams = readAvPlayStreams(controller);

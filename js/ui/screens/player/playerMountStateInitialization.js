@@ -424,4 +424,6 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.hdrPresentationSignature = "";
   this.hdrTransitionBlackoutActive = false;
   this.hdrTransitionBlackoutTimer = null;
+  this.hdrTransitionBlackoutPendingConfirmation = false;
+  this.hdrTransitionBlackoutUsedForSourceKey = "";
 }

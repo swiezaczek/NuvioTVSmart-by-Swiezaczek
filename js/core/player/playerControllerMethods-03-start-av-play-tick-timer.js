@@ -284,15 +284,6 @@ export function createPlayerControllerMethods03() {
         logTizenAvPlayDebug("Tizen AVPlay seek in flight; delaying playback start until it settles");
         return true;
       }
-      if (this.hdrDimPaintPending) {
-        const existing = this.avplayStartAfterHdrDimPaint;
-        this.avplayStartAfterHdrDimPaint = {
-          syncTracks: Boolean(existing?.syncTracks || syncTracks),
-          playToken: this.playRequestToken
-        };
-        logTizenAvPlayDebug("Tizen AVPlay delaying playback start until HDR UI dim paint commits");
-        return true;
-      }
       const playToken = this.playRequestToken;
       const switchedAudioBeforeStart = this.selectPendingAvPlayAudioTrackBeforeStart(avplay);
       // Switching the audio track after prepareAsync() or a resume seekTo()
@@ -337,6 +328,18 @@ export function createPlayerControllerMethods03() {
           this.avplayStartAfterSeek = null;
         }
       }
+      if (!this.isPlaying && !this.hdrDimPaintPending) {
+        this.emitVideoEvent("avplaybeforeplay", { playbackEngine: this.playbackEngine });
+      }
+      if (this.hdrDimPaintPending) {
+        const existing = this.avplayStartAfterHdrDimPaint;
+        this.avplayStartAfterHdrDimPaint = {
+          syncTracks: Boolean(existing?.syncTracks || syncTracks),
+          playToken: this.playRequestToken
+        };
+        logTizenAvPlayDebug("Tizen AVPlay delaying playback start until HDR UI dim paint commits");
+        return true;
+      }
       try {
         avplay.play?.();
         this.notifyVetroAudioBridgePlay?.(null, { fromAutoStart: true });
@@ -360,6 +363,15 @@ export function createPlayerControllerMethods03() {
             this.applyPendingAvPlaySubtitleTrackSelection();
           }, delayMs);
         });
+        if (syncTracks) {
+          setTimeout(() => {
+            if (!this.isUsingAvPlay() || this.playRequestToken !== playToken) {
+              return;
+            }
+            this.syncAvPlayTrackInfo({ force: true });
+            this.emitVideoEvent("avplaytrackschanged", { playbackEngine: this.playbackEngine });
+          }, 150);
+        }
         setTimeout(
           () => {
             if (!this.isUsingAvPlay() || this.playRequestToken !== playToken) {
@@ -388,7 +400,7 @@ export function createPlayerControllerMethods03() {
       }
     },
     refreshAvPlayTimeline() {
-      if (!this.isUsingAvPlay() || this.avplaySeekInFlight) {
+      if (!this.isUsingAvPlay() || this.avplaySeekInFlight || (!this.avplayReady && !this.isPlaying && !this.avplayPreparedHandled)) {
         return;
       }
       const avplay = this.getAvPlay();

@@ -24,6 +24,7 @@ export function createPlayerControllerMethods09() {
 
       this.avplayUrl = String(url || "");
       this.avplayReady = false;
+      this.avplayInitialBufferingStarted = false;
       this.avplayEnded = false;
       this.avplayCurrentTimeMs = 0;
       this.avplayTimelinePolledAt = 0;
@@ -59,8 +60,23 @@ export function createPlayerControllerMethods09() {
             }
             this.avplayBufferingProgress = null;
             this.avplayReady = false;
+            let armedInitialBufferingBlackout = false;
+            if (!this.avplayInitialBufferingStarted && !this.avplayPreparedHandled) {
+              this.avplayInitialBufferingStarted = true;
+              this.emitVideoEvent("avplaybufferingstart", { playbackEngine: this.playbackEngine });
+              armedInitialBufferingBlackout = Boolean(this.hdrDimPaintPending);
+            }
             this.notifyVetroAudioBridgeBuffering?.(true);
-            this.emitVideoEvent("waiting", { playbackEngine: this.playbackEngine });
+            if (armedInitialBufferingBlackout) {
+              setTimeout(() => {
+                if (!this.isPlaybackRequestActive(playToken, requestUrl) || this.avplayReady) {
+                  return;
+                }
+                this.emitVideoEvent("waiting", { playbackEngine: this.playbackEngine });
+              }, 50);
+            } else {
+              this.emitVideoEvent("waiting", { playbackEngine: this.playbackEngine });
+            }
           },
           onbufferingprogress: (percent) => {
             if (!this.isPlaybackRequestActive(playToken, requestUrl)) {
@@ -246,6 +262,7 @@ export function createPlayerControllerMethods09() {
         this.avplayPreparedHandled = true;
         this.avplayReady = true;
         this.avplayEnded = false;
+        this.emitVideoEvent("avplayprepared", { playbackEngine: this.playbackEngine });
         this.reapplyTizenAvPlayDisplayRect();
         this.refreshAvPlayTimeline();
         this.syncAvPlayTrackInfo({ force: true });
