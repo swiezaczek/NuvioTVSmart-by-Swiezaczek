@@ -1,6 +1,6 @@
 export const FORK_RELEASE_REPO = "swiezaczek/NuvioTVSmart-by-Swiezaczek";
 export const FORK_RELEASE_CHANNEL = "samsung-vetro";
-export const FORK_RELEASE_REVISION = 1;
+export const FORK_RELEASE_REVISION = 2;
 
 export function formatForkAppVersion(baseVersion) {
   const normalized = String(baseVersion || "").trim();
