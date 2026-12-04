@@ -180,6 +180,9 @@ export function createPlayerScreenMethods68() {
     },
     performControlAction(action) {
       if (action === "playPause") {
+        if (this.seekPreviewSeconds != null) {
+          this.cancelSeekPreview({ commit: true });
+        }
         this.togglePause();
         this.renderControlButtons();
         return;

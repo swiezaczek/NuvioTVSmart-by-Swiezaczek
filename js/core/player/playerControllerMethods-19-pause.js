@@ -28,6 +28,20 @@ export function createPlayerControllerMethods19() {
         if (!avplay) {
           return;
         }
+        if (this.avplaySeekInFlight) {
+          // Samsung forbids calling avplay.pause() while seekTo() is in flight
+          // (throws PLAYER_ERROR_INVALID_STATE). Record the user's pause intent
+          // so seek settle applies it cleanly without losing the command.
+          this.avplayPendingPlaybackAction = "pause";
+          this.avplayStartAfterSeek = null;
+          this.setVetroAudioBridgePausedIntent?.(true);
+          this.isPlaying = false;
+          this.syncPlaybackKeepAwake();
+          this.stopAvPlayTickTimer();
+          this.emitVideoEvent("pause", { playbackEngine: this.playbackEngine });
+          return;
+        }
+        this.avplayPendingPlaybackAction = null;
         try {
           avplay.pause?.();
           this.notifyVetroAudioBridgePause?.();
@@ -83,6 +97,17 @@ export function createPlayerControllerMethods19() {
           });
           return false;
         }
+        if (this.avplaySeekInFlight) {
+          // Samsung forbids calling avplay.play() while seekTo() is in flight
+          // (throws PLAYER_ERROR_INVALID_STATE). Record the resume intent so
+          // seek settle starts playback immediately once the seek finishes.
+          this.avplayPendingPlaybackAction = "play";
+          this.setVetroAudioBridgePausedIntent?.(false);
+          this.isPlaying = true;
+          this.syncPlaybackKeepAwake();
+          return true;
+        }
+        this.avplayPendingPlaybackAction = null;
         try {
           const playToken = this.playRequestToken;
           avplay.play?.();

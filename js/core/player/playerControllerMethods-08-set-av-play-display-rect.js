@@ -124,6 +124,9 @@ export function createPlayerControllerMethods08() {
       this.clearAvPlaySeekTimeout();
       this.avplaySeekRequestToken = Number(this.avplaySeekRequestToken || 0) + 1;
       this.avplaySeekInFlight = false;
+      this.avplayActiveSeekTargetMs = null;
+      this.avplayQueuedSeek = null;
+      this.avplayPendingPlaybackAction = null;
       this.avplayDisplayRectDeferred = false;
       this.appliedAvPlayDisplayMethod = "";
       this.avplayDeferredSeekMs = 0;

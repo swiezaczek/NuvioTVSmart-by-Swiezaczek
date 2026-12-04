@@ -77,6 +77,12 @@ export function createPlayerScreenMethods30() {
       // normal playback can interrupt the native decoder on some LG TVs.
       this.startupAudioFallbackApplied = false;
       this.startupAudioTrackSetSignature = "";
+      if (this.seekLoading) {
+        const now = Date.now();
+        this.seekLoadingWatchdogActiveSince = now;
+        this.seekLoadingWatchdogRetryBaseAt = now;
+        this.seekLoadingWatchdogLastSeconds = null;
+      }
       PlayerController.setStartupAudioGate?.(false, { resume });
     },
     syncStartupGateAndParentalGuide() {
@@ -170,7 +176,15 @@ export function createPlayerScreenMethods30() {
       const overlay = this.uiRefs?.loadingOverlay;
       overlay?.classList.add("playback-ready");
       this.loadingVisible = false;
-      this.updateLoadingVisibility();
+      // A resume-position startup seek settles behind the loading overlay where
+      // completeSeekLoadingIfReady() stays gated by isStartupLoadingVisible().
+      // Once playback has actually presented and advanced, clear that settled
+      // startup seek so the post-startup buffering spinner does not flash.
+      if (this.seekLoading && this.hasSeekLoadingSettled() && !PlayerController.avplaySeekInFlight && !PlayerController.avplayQueuedSeek) {
+        this.clearSeekLoading({ hideBuffering: true });
+      } else {
+        this.updateLoadingVisibility();
+      }
       this.clearHdrTransitionBlackout?.();
       PlayerController.setStartupPresentationAudioMuted?.(false);
       setTimeout(() => overlay?.classList.remove("playback-ready"), 250);
@@ -377,6 +391,8 @@ export function createPlayerScreenMethods30() {
       this.seekLoadingSettled = false;
       this.seekLoadingProgressSeconds = null;
       this.seekLoadingProgressAt = 0;
+      this.seekLoadingWatchdogActiveSince = 0;
+      this.seekLoadingWatchdogRetryBaseAt = 0;
       this.stopSeekLoadingWatchdog();
       if (hideBuffering && this.hasPresentedPlaybackFrame) {
         this.loadingVisible = false;
@@ -508,9 +524,12 @@ export function createPlayerScreenMethods30() {
       if (!this.hasSeekLoadingSettled()) {
         this.clearSeekLoadingProgressPoll();
       }
+      const baseAt = Number(this.seekLoadingStartedAt || Date.now());
       this.seekLoadingWatchdogChecks = 0;
       this.seekLoadingWatchdogLastSeconds = null;
       this.seekLoadingWatchdogRetried = false;
+      this.seekLoadingWatchdogActiveSince = baseAt;
+      this.seekLoadingWatchdogRetryBaseAt = baseAt;
       this.seekLoadingWatchdogTimer = setTimeout(() => this.runSeekLoadingWatchdog(), SEEK_LOADING_WATCHDOG_INTERVAL_MS);
     },
     stopSeekLoadingWatchdog() {
@@ -521,15 +540,39 @@ export function createPlayerScreenMethods30() {
       this.clearSeekLoadingProgressPoll();
     },
     getSeekLoadingWatchdogSnapshot() {
+      const now = Date.now();
       const current = Number(this.getPlaybackCurrentSeconds());
+      const frameReady = this.isPlaybackFrameReady();
+      const settled = this.hasSeekLoadingSettled();
+      const inFlight = Boolean(PlayerController.avplaySeekInFlight);
+      const startupAudioGated = Boolean(
+        this.startupAudioGateActive ||
+        PlayerController.startupAudioGateActive ||
+        PlayerController.isVetroAudioBridgePreparing?.() ||
+        PlayerController.isTizenDtsAudioPreparing?.()
+      );
+      const buffering = Boolean(
+        !frameReady ||
+        Number(PlayerController.avplayBufferingStartedAt || 0) > 0 ||
+        this.isStartupLoadingVisible?.() ||
+        PlayerController.isVetroAudioBridgeBuffering?.() ||
+        PlayerController.isTizenDtsAudioBuffering?.()
+      );
+      const userSeekPending = this.seekPreviewSeconds != null || PlayerController.avplayQueuedSeek != null;
+      const activeSince = Number(this.seekLoadingWatchdogActiveSince || this.seekLoadingStartedAt || now);
+      const retryBaseAt = Number(this.seekLoadingWatchdogRetryBaseAt || activeSince);
       return {
         checks: Number(this.seekLoadingWatchdogChecks || 0),
-        elapsedMs: Math.max(0, Date.now() - Number(this.seekLoadingStartedAt || Date.now())),
+        elapsedMs: startupAudioGated ? 0 : Math.max(0, now - activeSince),
+        retryElapsedMs: startupAudioGated || inFlight || !settled || buffering || userSeekPending ? 0 : Math.max(0, now - retryBaseAt),
         targetSeconds: Number(this.seekLoadingTargetSeconds),
         currentSeconds: Number.isFinite(current) ? Math.round(current * 100) / 100 : null,
-        settled: this.hasSeekLoadingSettled(),
-        inFlight: Boolean(PlayerController.avplaySeekInFlight),
-        frameReady: this.isPlaybackFrameReady(),
+        settled,
+        inFlight,
+        frameReady,
+        buffering,
+        startupAudioGated,
+        userSeekPending,
         paused: Boolean(this.getPlaybackControlPaused()),
         state: typeof PlayerController.getAvPlayState === "function" ? PlayerController.getAvPlayState() : "",
         lastSeek: PlayerController.avplayLastSeekOutcome ? { ...PlayerController.avplayLastSeekOutcome } : null,
@@ -542,6 +585,7 @@ export function createPlayerScreenMethods30() {
         return;
       }
       this.seekLoadingWatchdogChecks = Number(this.seekLoadingWatchdogChecks || 0) + 1;
+      const now = Date.now();
       const snapshot = this.getSeekLoadingWatchdogSnapshot();
       const previousSeconds = this.seekLoadingWatchdogLastSeconds;
       this.seekLoadingWatchdogLastSeconds = snapshot.currentSeconds;
@@ -554,15 +598,28 @@ export function createPlayerScreenMethods30() {
         this.seekLoadingWatchdogTimer = setTimeout(() => this.runSeekLoadingWatchdog(), SEEK_LOADING_WATCHDOG_INTERVAL_MS);
       };
 
+      // Playback has not been released from the startup audio gate or audio
+      // bridge/DTS preparation yet: do not count gated wait time as a
+      // post-seek stall or fire a destructive retry seek.
+      if (snapshot.startupAudioGated) {
+        this.seekLoadingWatchdogActiveSince = now;
+        this.seekLoadingWatchdogRetryBaseAt = now;
+        this.seekLoadingWatchdogLastSeconds = null;
+        reschedule();
+        return;
+      }
+
       // The native seek owns its own timeout; only intervene after it returns.
       if (snapshot.inFlight) {
+        this.seekLoadingWatchdogRetryBaseAt = now;
+        this.seekLoadingWatchdogLastSeconds = null;
         if (snapshot.elapsedMs < SEEK_LOADING_WATCHDOG_GIVE_UP_MS) {
           reschedule();
         }
         return;
       }
 
-      if (snapshot.settled && (advanced || snapshot.paused)) {
+      if (snapshot.settled && !PlayerController.avplayQueuedSeek && !snapshot.buffering && (advanced || snapshot.paused)) {
         if (globalThis.__NUVIO_DEBUG_TIZEN_AVPLAY__ === true) {
           console.info("Tizen AVPlay seek watchdog cleared the seek spinner", { ...snapshot, advanced });
         }
@@ -578,11 +635,24 @@ export function createPlayerScreenMethods30() {
         return;
       }
 
+      // Do not issue a retry seek while AVPlay or the audio pipeline is still
+      // settling/buffering (e.g. a 4K Remux filling its decode buffer) or
+      // while the user is scrubbing / has a newer queued seek, as a stale
+      // seekTo() discards the buffer or clobbers the new target.
+      if (!snapshot.settled || snapshot.buffering || snapshot.userSeekPending) {
+        this.seekLoadingWatchdogRetryBaseAt = now;
+        if (!snapshot.settled || snapshot.buffering) {
+          this.seekLoadingWatchdogLastSeconds = null;
+        }
+        reschedule();
+        return;
+      }
+
       if (
         snapshot.settled &&
         !advanced &&
         !this.seekLoadingWatchdogRetried &&
-        snapshot.elapsedMs >= SEEK_LOADING_WATCHDOG_RETRY_AFTER_MS &&
+        snapshot.retryElapsedMs >= SEEK_LOADING_WATCHDOG_RETRY_AFTER_MS &&
         Number.isFinite(snapshot.targetSeconds) &&
         typeof PlayerController.seekToSeconds === "function"
       ) {

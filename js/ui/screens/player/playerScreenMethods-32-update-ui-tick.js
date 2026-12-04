@@ -293,6 +293,10 @@ export function createPlayerScreenMethods32() {
       if (Number.isNaN(currentTime)) {
         return;
       }
+      // If a follow-up AVPlay seek was already queued while the user starts
+      // scrubbing again, discard the abandoned queued target so settling the
+      // in-flight native seek does not lock AVPlay on a stale timestamp.
+      PlayerController.cancelQueuedAvPlaySeek?.();
 
       if (direction !== this.seekPreviewDirection || !isRepeat) {
         this.seekRepeatCount = 0;
@@ -348,8 +352,16 @@ export function createPlayerScreenMethods32() {
       }
 
       // AVPlay cannot accept a second seek until the previous one settles.
-      // Keep the preview target instead of dropping a released-key command.
-      if (this.seekPreviewSeconds != null && PlayerController.avplaySeekInFlight) {
+      // When the controller supports native in-flight queuing, hand off the
+      // latest target directly so seek settle chains immediately with zero
+      // polling lag and no wasted intermediate bridge seek.
+      const canQueueInFlightAvPlaySeek = Boolean(
+        this.seekPreviewSeconds != null &&
+        PlayerController.avplaySeekInFlight &&
+        typeof PlayerController.isUsingAvPlay === "function" &&
+        PlayerController.isUsingAvPlay()
+      );
+      if (this.seekPreviewSeconds != null && PlayerController.avplaySeekInFlight && !canQueueInFlightAvPlaySeek) {
         clearTimeout(this.seekCommitTimer);
         this.seekCommitTimer = setTimeout(() => {
           this.seekCommitTimer = null;
@@ -363,7 +375,7 @@ export function createPlayerScreenMethods32() {
         const targetMs = this.partyUserSeekTarget ? this.partyUserSeekTarget(requestedMs) : requestedMs;
         if (targetMs != null) {
           this.suppressControlsForHiddenSeek();
-          this.seekPlaybackSeconds(targetMs / 1000);
+          this.seekPlaybackSeconds(targetMs / 1000, { queueIfInFlight: canQueueInFlightAvPlaySeek });
           this.publishPartyPlayback?.({ positionMs: targetMs });
         }
       }

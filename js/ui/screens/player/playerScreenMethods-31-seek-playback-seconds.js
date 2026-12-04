@@ -6,7 +6,7 @@ export function createPlayerScreenMethods31() {
   const { PlayerController, PlayerSettingsStore, t, escapeHtml, formatNextEpisodeAirDate, TrackingScrobbleService } = internals;
 
   return {
-    seekPlaybackSeconds(seconds, { preserveSkipIntroSuppression = false } = {}) {
+    seekPlaybackSeconds(seconds, { preserveSkipIntroSuppression = false, queueIfInFlight = false } = {}) {
       if (this.isLivePlayback()) return false;
       const currentSeconds = Number(this.getPlaybackCurrentSeconds());
       const targetSeconds = Number(seconds);
@@ -34,7 +34,8 @@ export function createPlayerScreenMethods31() {
         const didSeek = Boolean(
           PlayerController.seekToSeconds(seconds, {
             exact: Boolean(this.isPartySynced?.()),
-            paused: this.getPlaybackControlPaused?.() ?? Boolean(this.paused)
+            paused: this.getPlaybackControlPaused?.() ?? Boolean(this.paused),
+            queueIfInFlight: Boolean(queueIfInFlight)
           })
         );
         if (!didSeek) {
@@ -116,6 +117,9 @@ export function createPlayerScreenMethods31() {
       // playback. Android also starts from the beginning when the item cannot
       // be seeked, so finish the restore when the native seek reports back.
       const avplaySeekActive = this.isTizenAvPlaySeekActive();
+      if (avplaySeekActive && PlayerController.avplaySeekInFlight) {
+        return;
+      }
       if (
         avplaySeekActive &&
         Number(restore.attempts || 0) > 0 &&

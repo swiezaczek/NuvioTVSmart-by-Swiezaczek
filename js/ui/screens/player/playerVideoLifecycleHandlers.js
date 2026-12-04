@@ -37,7 +37,11 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
       this.loadingVisible = true;
       this.bufferingActive = false;
       this.updateLoadingVisibility();
-      if (!this.sourcesPanelVisible && !this.isSeekOverlaySuppressingControls()) {
+      if (
+        !this.sourcesPanelVisible &&
+        !this.isSeekOverlaySuppressingControls() &&
+        !(this.hasPresentedPlaybackFrame && this.seekLoading && !this.controlsVisible)
+      ) {
         this.setControlsVisible(true, { focus: false });
       }
     }

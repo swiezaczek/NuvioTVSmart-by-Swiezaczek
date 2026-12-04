@@ -37,6 +37,10 @@ export function createPlayerScreenMethods72() {
       }
       if (keyCode === 37 || keyCode === 39) {
         // Match Android TV: preview while holding a direction, seek on release.
+        // On Tizen AVPlay, seekTo() is non-cancellable and locks the native
+        // pipeline for several seconds on high-bitrate 4K Remuxes, so give the
+        // viewer a short 300 ms coalesce window to keep tapping/adjusting before
+        // committing; pressing Play/OK still commits immediately.
         if (
           this.seekPreviewSeconds != null &&
           (!this.controlsVisible || this.controlFocusZone === "progress") &&
@@ -47,7 +51,16 @@ export function createPlayerScreenMethods72() {
           !this.pauseOverlayVisible
         ) {
           event?.preventDefault?.();
-          this.commitSeekPreview();
+          if (
+            Environment.isTizen() &&
+            typeof PlayerController.isUsingAvPlay === "function" &&
+            PlayerController.isUsingAvPlay() &&
+            typeof this.scheduleSeekPreviewCommit === "function"
+          ) {
+            this.scheduleSeekPreviewCommit(300);
+          } else {
+            this.commitSeekPreview();
+          }
         }
         return;
       }

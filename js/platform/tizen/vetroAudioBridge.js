@@ -859,10 +859,15 @@ function enqueueBridgeControl(controller, state, fn) {
         isStateActive(controller, state) &&
         state.sessionId &&
         !state.fallingBack &&
-        !state.switchingTrack &&
-        state.syncTimer == null
+        !state.switchingTrack
       ) {
-        scheduleSyncLoop(controller, state);
+        if (state.syncFollowUpNeeded) {
+          state.syncFollowUpNeeded = false;
+          void runSyncTick(controller, state, { immediate: true });
+        }
+        if (state.syncTimer == null) {
+          scheduleSyncLoop(controller, state);
+        }
       }
     });
   state.controlChain = next.catch(() => {});
@@ -1105,7 +1110,9 @@ function scheduleSyncLoop(controller, state) {
   }
   clearSyncTimer(state);
   const delayMs =
-    state.paused || state.preparing ? SYNC_PAUSED_INTERVAL_MS : SYNC_PLAYING_INTERVAL_MS;
+    state.paused || state.preparing || controller.startupAudioGateActive || !controller.isPlaying
+      ? SYNC_PAUSED_INTERVAL_MS
+      : SYNC_PLAYING_INTERVAL_MS;
   state.syncTimer = setTimeout(() => {
     state.syncTimer = null;
     void runSyncTick(controller, state).finally(() => {
@@ -1126,15 +1133,24 @@ async function runSyncTick(controller, state, { immediate = false } = {}) {
     !isStateActive(controller, state) ||
     !state.sessionId ||
     state.fallingBack ||
-    state.switchingTrack ||
-    Number(state.controlInFlight || 0) > 0
+    state.switchingTrack
   ) {
     return;
   }
-  if (state.syncInFlight && !immediate) {
+  if (Number(state.controlInFlight || 0) > 0) {
+    if (immediate) {
+      state.syncFollowUpNeeded = true;
+    }
+    return;
+  }
+  if (state.syncInFlight) {
+    if (immediate) {
+      state.syncFollowUpNeeded = true;
+    }
     return;
   }
   state.syncInFlight = true;
+  state.syncFollowUpNeeded = false;
   const startedAt =
     typeof performance !== "undefined" && typeof performance.now === "function"
       ? performance.now()
@@ -1161,6 +1177,9 @@ async function runSyncTick(controller, state, { immediate = false } = {}) {
       (!controller.avplayReady && !bufferingDebouncing) ||
       avplayBufferingSustained
     );
+    if (!isPreparing) {
+      state.bufferingReported = buffering;
+    }
     const videoTimeMs = isPreparing
       ? Math.max(0, Number(state.lastPositionMs) || 0)
       : readAvPlayPositionMs(controller, state.lastPositionMs);
@@ -1185,6 +1204,10 @@ async function runSyncTick(controller, state, { immediate = false } = {}) {
     }
     if (res.ok) {
       state.consecutiveSyncFailures = 0;
+      if (!paused && !buffering) {
+        state.playDispatched = true;
+        state.seekPaused = false;
+      }
       return;
     }
     state.consecutiveSyncFailures += 1;
@@ -1201,6 +1224,17 @@ async function runSyncTick(controller, state, { immediate = false } = {}) {
     }
   } finally {
     state.syncInFlight = false;
+    if (
+      state.syncFollowUpNeeded &&
+      isStateActive(controller, state) &&
+      state.sessionId &&
+      !state.fallingBack &&
+      !state.switchingTrack &&
+      Number(state.controlInFlight || 0) === 0
+    ) {
+      state.syncFollowUpNeeded = false;
+      void runSyncTick(controller, state, { immediate: true });
+    }
   }
 }
 
@@ -1711,14 +1745,19 @@ export function createVetroAudioBridgeMethods() {
         cancelled: false,
         paused: false,
         playDispatched: false,
+        seekPaused: false,
         buffering: false,
+        bufferingReported: false,
+        bufferingTimer: null,
         resumePlayback: true,
         pausedForPrepare: false,
         lastPositionMs: startPosMs,
         gainDb: this.getVetroAudioBridgeGainDb(),
         syncTimer: null,
         syncInFlight: false,
+        syncFollowUpNeeded: false,
         controlChain: Promise.resolve(),
+        controlInFlight: 0,
         consecutiveSyncFailures: 0,
         lastRttMs: 0,
         cancelReload: null,
@@ -1980,14 +2019,19 @@ export function createVetroAudioBridgeMethods() {
         cancelled: false,
         paused: !resumePlayback,
         playDispatched: false,
+        seekPaused: false,
         buffering: false,
+        bufferingReported: false,
+        bufferingTimer: null,
         resumePlayback,
         pausedForPrepare: false,
         lastPositionMs: currentPositionMs,
         gainDb: this.getVetroAudioBridgeGainDb(),
         syncTimer: null,
         syncInFlight: false,
+        syncFollowUpNeeded: false,
         controlChain: Promise.resolve(),
+        controlInFlight: 0,
         consecutiveSyncFailures: 0,
         lastRttMs: 0,
         cancelReload: null,
@@ -2126,6 +2170,7 @@ export function createVetroAudioBridgeMethods() {
       }
       state.buffering = false;
       state.bufferingReported = false;
+      state.seekPaused = false;
       state.resumePlayback = true;
       state.paused = false;
       if (!state.sessionId || state.reloadingAvPlay) {
@@ -2217,6 +2262,18 @@ export function createVetroAudioBridgeMethods() {
         void runSyncTick(this, state, { immediate: true });
       }
     },
+    setVetroAudioBridgePausedIntent(paused) {
+      const state = this.vetroAudioBridgeState;
+      if (!state || state.cancelled || state.fallingBack) {
+        return;
+      }
+      const nextPaused = Boolean(paused);
+      state.paused = nextPaused;
+      state.resumePlayback = !nextPaused;
+      if (nextPaused) {
+        state.playDispatched = false;
+      }
+    },
     notifyVetroAudioBridgeSeekStart(targetMs = 0) {
       const state = this.vetroAudioBridgeState;
       if (!state || state.cancelled || state.fallingBack) {
@@ -2229,9 +2286,15 @@ export function createVetroAudioBridgeMethods() {
       const avplayState = String(this.getAvPlayState?.() || "").toUpperCase();
       const daemonAlreadyPausedBeforeStart = Boolean(
         !state.playDispatched &&
-        (state.preparing || state.reloadingAvPlay || avplayState === "READY")
+        (state.preparing ||
+          state.reloadingAvPlay ||
+          avplayState === "READY" ||
+          state.paused ||
+          state.bufferingReported ||
+          state.seekPaused)
       );
       state.playDispatched = false;
+      state.seekPaused = true;
       state.buffering = true;
       state.bufferingReported = false;
       if (state.sessionId && state.active && !daemonAlreadyPausedBeforeStart) {
@@ -2250,6 +2313,7 @@ export function createVetroAudioBridgeMethods() {
       const seekSettleToken = state.seekSettleToken;
       state.buffering = false;
       state.bufferingReported = false;
+      state.seekPaused = false;
       const targetMs = Math.max(0, Math.round(Number(actualMs) || 0));
       state.lastPositionMs = targetMs;
       if (!state.sessionId || !state.active) {

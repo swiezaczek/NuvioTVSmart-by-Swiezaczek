@@ -217,6 +217,9 @@ export function createPlayerScreenMethods71() {
       }
 
       if (keyCode === 80) {
+        if (this.seekPreviewSeconds != null) {
+          this.cancelSeekPreview({ commit: true });
+        }
         this.togglePause();
         this.renderControlButtons();
         return;
@@ -368,6 +371,9 @@ export function createPlayerScreenMethods71() {
         }
         if (isSelectKeyCode(keyCode)) {
           this.autoHideControlsAfterSeek = false;
+          if (this.seekPreviewSeconds != null) {
+            this.cancelSeekPreview({ commit: true });
+          }
           this.togglePause();
           this.focusProgressBar();
           this.renderControlButtons();

@@ -134,9 +134,21 @@ export function createPlayerControllerMethods09() {
             if (this.avplaySeekInFlight) {
               return;
             }
+            const previousCurrentTimeMs = Number(this.avplayCurrentTimeMs || 0);
             const value = Number(currentTimeMs || 0);
             if (Number.isFinite(value) && value >= 0) {
               this.avplayCurrentTimeMs = value;
+              // Some Samsung firmware omits onbufferingcomplete after prepare or
+              // seek even once frames are actively advancing. Clear any stale
+              // buffering flag so vetroAudioBridge does not stay stuck muted.
+              if (this.isPlaying && value > previousCurrentTimeMs + 50 && (this.avplayBufferingStartedAt || !this.avplayReady)) {
+                if (this.avplayBufferingStartedAt) {
+                  this.avplayLastBufferingDurationMs = Math.max(0, Date.now() - this.avplayBufferingStartedAt);
+                  this.avplayBufferingStartedAt = 0;
+                }
+                this.avplayReady = true;
+                this.notifyVetroAudioBridgeBuffering?.(false);
+              }
             }
             this.retryPendingAvPlayStartupAudioTrackSelection();
             this.applyAvPlayExternalSubtitleDelay();
@@ -208,6 +220,9 @@ export function createPlayerControllerMethods09() {
               this.avplaySeekInFlight = false;
               this.avplaySeekRequestToken = Number(this.avplaySeekRequestToken || 0) + 1;
             }
+            this.avplayActiveSeekTargetMs = null;
+            this.avplayQueuedSeek = null;
+            this.avplayPendingPlaybackAction = null;
             this.avplayReady = false;
             this.avplayStartAfterHdrDimPaint = null;
             this.isPlaying = false;
@@ -260,6 +275,10 @@ export function createPlayerControllerMethods09() {
           return;
         }
         this.avplayPreparedHandled = true;
+        if (this.avplayBufferingStartedAt) {
+          this.avplayLastBufferingDurationMs = Math.max(0, Date.now() - this.avplayBufferingStartedAt);
+          this.avplayBufferingStartedAt = 0;
+        }
         this.avplayReady = true;
         this.avplayEnded = false;
         this.emitVideoEvent("avplayprepared", { playbackEngine: this.playbackEngine });

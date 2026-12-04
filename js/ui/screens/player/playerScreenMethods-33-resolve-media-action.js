@@ -59,20 +59,33 @@ export function createPlayerScreenMethods33() {
       }
 
       if (action === "play") {
-        if (this.paused) {
+        if (this.seekPreviewSeconds != null) {
+          this.cancelSeekPreview({ commit: true });
+        }
+        const controlPaused =
+          typeof this.getPlaybackControlPaused === "function" ? Boolean(this.getPlaybackControlPaused()) : Boolean(this.paused);
+        if (controlPaused) {
           this.togglePause();
         }
         return;
       }
 
       if (action === "pause" || action === "stop") {
-        if (!this.paused) {
+        if (this.seekPreviewSeconds != null) {
+          this.cancelSeekPreview({ commit: true });
+        }
+        const controlPaused =
+          typeof this.getPlaybackControlPaused === "function" ? Boolean(this.getPlaybackControlPaused()) : Boolean(this.paused);
+        if (!controlPaused) {
           this.togglePause();
         }
         return;
       }
 
       if (action === "toggle") {
+        if (this.seekPreviewSeconds != null) {
+          this.cancelSeekPreview({ commit: true });
+        }
         this.togglePause();
         return;
       }

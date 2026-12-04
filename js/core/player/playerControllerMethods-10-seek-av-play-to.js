@@ -6,12 +6,39 @@ export function createPlayerControllerMethods10() {
   const { AVPLAY_SEEK_TIMEOUT_MS, logTizenAvPlayDebug, Platform } = internals;
 
   return {
-    seekAvPlayTo(targetMs, { emitEvents = true } = {}) {
+    cancelQueuedAvPlaySeek() {
+      this.avplayQueuedSeek = null;
+    },
+    seekAvPlayTo(targetMs, { emitEvents = true, queueIfInFlight = false } = {}) {
       if (this.prepareTizenDtsAudioSeek?.(targetMs)) {
         return true;
       }
-      if (!this.isUsingAvPlay() || this.avplaySeekInFlight) {
+      if (!this.isUsingAvPlay()) {
         return false;
+      }
+
+      const normalizedTargetMs = Math.max(0, Math.floor(Number(targetMs) || 0));
+      if (this.avplaySeekInFlight) {
+        if (!queueIfInFlight) {
+          return false;
+        }
+        // Samsung AVPlay rejects a second seekTo() until the in-flight seek's
+        // callback fires. Keep only the latest requested position so follow-up
+        // scrubs coalesce into one native seek the instant the current one lands.
+        if (this.avplayActiveSeekTargetMs === normalizedTargetMs) {
+          this.avplayQueuedSeek = null;
+        } else {
+          this.avplayQueuedSeek = {
+            targetMs: normalizedTargetMs,
+            emitEvents: Boolean(emitEvents)
+          };
+        }
+        this.avplayCurrentTimeMs = normalizedTargetMs;
+        this.avplayTimelinePolledAt = 0;
+        if (emitEvents) {
+          this.emitVideoEvent("timeupdate", { playbackEngine: this.playbackEngine });
+        }
+        return true;
       }
 
       const avplay = this.getAvPlay();
@@ -19,7 +46,6 @@ export function createPlayerControllerMethods10() {
         return false;
       }
 
-      const normalizedTargetMs = Math.max(0, Math.floor(Number(targetMs) || 0));
       let nativeState = "";
       try {
         nativeState = String(avplay.getState?.() || "").toUpperCase();
@@ -57,6 +83,7 @@ export function createPlayerControllerMethods10() {
       });
       this.avplaySeekRequestToken = seekToken;
       this.avplaySeekInFlight = true;
+      this.avplayActiveSeekTargetMs = normalizedTargetMs;
       this.stopAvPlayTickTimer();
       this.notifyVetroAudioBridgeSeekStart?.(normalizedTargetMs);
 
@@ -82,6 +109,20 @@ export function createPlayerControllerMethods10() {
         this.clearAvPlaySeekTimeout();
 
         this.avplaySeekInFlight = false;
+        this.avplayActiveSeekTargetMs = null;
+
+        // If the viewer already scrubbed to a newer timestamp while this native
+        // seek was in flight, chain straight into the latest target without
+        // wasting a bridge seek or emitting stale completion for the old position.
+        const queuedSeek = this.avplayQueuedSeek;
+        if (queuedSeek) {
+          this.avplayQueuedSeek = null;
+          const chained = this.seekAvPlayTo(queuedSeek.targetMs, { emitEvents: queuedSeek.emitEvents });
+          if (chained || Number(this.avplaySeekRequestToken || 0) !== seekToken) {
+            return;
+          }
+        }
+
         // Apply the display rect that was held back while seekTo() was
         // pending (for example the post-play mini window).
         if (this.avplayDisplayRectDeferred) {
@@ -98,6 +139,68 @@ export function createPlayerControllerMethods10() {
           elapsedMs: Math.max(0, this.avplaySeekSettledAt - seekStartedAt)
         };
         this.refreshAvPlayTimeline();
+
+        // Apply any user play/pause command queued while seekTo() was in flight
+        // so Samsung never sees an INVALID_STATE play()/pause() call mid-seek.
+        const pendingPlaybackAction = this.avplayPendingPlaybackAction;
+        this.avplayPendingPlaybackAction = null;
+        let resumedFromPendingAction = false;
+        if (pendingPlaybackAction === "pause") {
+          try {
+            if (String(this.getAvPlayState?.() || "").toUpperCase() === "PLAYING") {
+              avplay.pause?.();
+            }
+          } catch (_) {
+            // Ignore AVPlay pause failures.
+          }
+          this.isPlaying = false;
+          this.syncPlaybackKeepAwake?.();
+          this.stopAvPlayTickTimer();
+        } else if (pendingPlaybackAction === "play" && !this.avplayStartAfterSeek && !this.startupAudioGateActive) {
+          const currentAvPlayState = String(this.getAvPlayState?.() || "").toUpperCase();
+          if (currentAvPlayState === "NONE" || currentAvPlayState === "IDLE") {
+            this.isPlaying = false;
+            this.setVetroAudioBridgePausedIntent?.(true);
+            this.syncPlaybackKeepAwake?.();
+          } else {
+            const playToken = this.playRequestToken;
+            try {
+              if (currentAvPlayState !== "PLAYING") {
+                avplay.play?.();
+              }
+              resumedFromPendingAction = true;
+              this.isPlaying = true;
+              this.syncPlaybackKeepAwake?.();
+              const applyDeferredResumeState = () => {
+                if (!this.isUsingAvPlay() || !this.isPlaying || playToken !== this.playRequestToken) {
+                  return;
+                }
+                this.reapplyAvPlayPlaybackRate();
+                this.applyPendingAvPlayAudioTrackSelection();
+                this.applyPendingAvPlaySubtitleTrackSelection();
+              };
+              setTimeout(applyDeferredResumeState, 0);
+              setTimeout(applyDeferredResumeState, 300);
+            } catch (error) {
+              this.avplayReady = false;
+              this.isPlaying = false;
+              this.setVetroAudioBridgePausedIntent?.(true);
+              this.notifyVetroAudioBridgePause?.();
+              this.syncPlaybackKeepAwake?.();
+              this.stopAvPlayTickTimer();
+              const avplayError = String(error?.name || error?.message || error || "");
+              this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode(avplayError);
+              this.emitVideoEvent("error", {
+                playbackEngine: this.playbackEngine,
+                mediaErrorCode: this.lastPlaybackErrorCode || 2,
+                avplayError: avplayError || "PLAYER_ERROR_CONNECTION_FAILED",
+                avplayResumeState: currentAvPlayState
+              });
+              return;
+            }
+          }
+        }
+
         this.notifyVetroAudioBridgeSeekSettled?.(Number(this.avplayCurrentTimeMs || normalizedTargetMs), {
           success: Boolean(success)
         });
@@ -114,7 +217,7 @@ export function createPlayerControllerMethods10() {
         this.applyPendingAvPlayAudioTrackSelection();
         this.applyPendingAvPlaySubtitleTrackSelection();
         this.applyAvPlayExternalSubtitleDelay();
-        if (shouldRestartTick) {
+        if (pendingPlaybackAction !== "pause" && (resumedFromPendingAction || (shouldRestartTick && this.isPlaying))) {
           this.startAvPlayTickTimer();
         }
         if (!success) {
@@ -130,6 +233,9 @@ export function createPlayerControllerMethods10() {
               calls: getAvPlayCallTrace()
             });
           }
+        }
+        if (resumedFromPendingAction) {
+          this.emitVideoEvent("playing", { playbackEngine: this.playbackEngine });
         }
         if (emitEvents) {
           if (success) {
@@ -267,7 +373,7 @@ export function createPlayerControllerMethods10() {
         return false;
       }
     },
-    seekToSeconds(targetSeconds, { exact = false, paused = this.video?.paused } = {}) {
+    seekToSeconds(targetSeconds, { exact = false, paused = this.video?.paused, queueIfInFlight = false } = {}) {
       const seconds = Number(targetSeconds || 0);
       if (!Number.isFinite(seconds) || seconds < 0) {
         return false;
@@ -292,7 +398,7 @@ export function createPlayerControllerMethods10() {
         return true;
       }
 
-      const didSeek = this.seekAvPlayTo(Math.max(0, Math.floor(seconds * 1000)));
+      const didSeek = this.seekAvPlayTo(Math.max(0, Math.floor(seconds * 1000)), { queueIfInFlight: Boolean(queueIfInFlight) });
       if (didSeek) {
         this.scheduleProgressSyncAfterSeek();
       }
