@@ -313,7 +313,7 @@ export function createMetaDetailsScreenMethods18() {
           this.stopTrailerPlayback();
         }
       };
-      const domGeneration = this.trailerDomGeneration;
+      const domGeneration = Number(this.trailerDomGeneration || 0);
       const handleError = () => {
         if (!this.isTrailerPlaying || Number(this.trailerDomGeneration || 0) !== domGeneration) {
           return;

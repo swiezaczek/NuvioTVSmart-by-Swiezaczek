@@ -235,6 +235,9 @@ export function createHomeScreenMethods21() {
         this.loadedHomeRouteInputSignature = "";
         this.pendingHomeCatalogDescriptors = [];
       }
+      if (!this.hasLoadedOnce) {
+        this.homeRowMountCap = 0;
+      }
       const preserveHomeReturnState = Boolean(background && preserveReturnState);
       const preservedHeroItem = preserveHomeReturnState ? this.heroItem : null;
       const preservedHeroIdentity = preserveHomeReturnState ? buildHeroIdentity(this.heroItem) : "";

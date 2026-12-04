@@ -94,21 +94,6 @@ export function registerPlaybackActionsPart01(model) {
       }
     });
   });
-  this.actionMap.set("playback:trailer", () => {
-    PlayerSettingsStore.set({ trailerAutoplay: !PlayerSettingsStore.get().trailerAutoplay });
-  });
-  this.actionMap.set("playback:trailerDelay", () =>
-    this.openOptionDialog({
-      title: t("audio_trailer_delay", {}, "Trailer delay"),
-      options: Array.from({ length: 16 }, (_, value) => ({
-        id: String(value),
-        label: `${value}s`
-      })),
-      selectedId: String(model.player.trailerDelaySeconds ?? 7),
-      returnFocusKey: "playback:trailerDelay",
-      onSelect: (option) => PlayerSettingsStore.set({ trailerDelaySeconds: Number(option.id) })
-    })
-  );
   this.actionMap.set("playback:vetroDirectTrailers", () => {
     const nextEnabled = PlayerSettingsStore.get().vetroDirectTrailersEnabled === false;
     PlayerSettingsStore.set({ vetroDirectTrailersEnabled: nextEnabled });
