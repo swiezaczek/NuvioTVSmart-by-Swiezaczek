@@ -4305,3 +4305,180 @@ test("manual click on cached lossless entry bypasses open circuit breaker, prote
     PlayerController.video = originalVideo;
   }
 });
+
+test("fallbackFromBridge delays AVPlay DEC0 reload only when /session/stop is unconfirmed and aborts on teardown", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalVideo = PlayerController.video;
+  const originalEnvOverride = globalThis.__NUVIO_ENV__;
+  const originalDrainOverride = globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__;
+  const originalPlayWithAvPlay = PlayerController.playWithAvPlay;
+  const originalGetAvPlay = PlayerController.getAvPlay;
+
+  const resetLocal = () => {
+    PlayerController.stopVetroAudioBridge({ resetFailures: true });
+    PlayerController.vetroAudioBridgeAvPlayAudioDisabled = false;
+    PlayerController.vetroAudioBridgeDisabledForNextAvPlay = false;
+    PlayerController.playbackEngine = "native";
+    PlayerController.avplayActive = false;
+    PlayerController.avplayReady = false;
+    PlayerController.isPlaying = false;
+    PlayerController.destroyed = false;
+    resetVetroAudioBridgeCircuitBreaker();
+  };
+
+  try {
+    globalThis.__NUVIO_ENV__ = { AUDIO_BRIDGE_URL: "http://127.0.0.1:8103" };
+    globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__ = 120;
+
+    let openTimes = [];
+    let stopMode = "fail"; // "ok" | "fail"
+    const setupFakeAvPlay = () => {
+      openTimes = [];
+      let listener = null;
+      const video = createFakeVideo();
+      PlayerController.video = video;
+      PlayerController.playbackEngine = "tizen-avplay";
+      PlayerController.avplayActive = true;
+      PlayerController.avplayReady = true;
+      PlayerController.isPlaying = true;
+      PlayerController.destroyed = false;
+      PlayerController.playRequestToken = 700;
+      PlayerController.getAvPlay = () => ({
+        open() {
+          openTimes.push(Date.now());
+        },
+        close() {},
+        setListener(l) {
+          listener = l;
+        },
+        prepareAsync(onSuccess) {
+          setTimeout(() => {
+            onSuccess?.();
+            video.dispatchEvent({ type: "loadedmetadata" });
+            listener?.oncurrentplaytime?.(1000);
+            video.dispatchEvent({ type: "playing" });
+          }, 5);
+        },
+        play() {},
+        pause() {},
+        getState: () => "PLAYING",
+        getCurrentTime: () => 12_000,
+        getTotalTrackInfo: () => []
+      });
+      PlayerController.playWithAvPlay = (url) => {
+        PlayerController.getAvPlay().open(url);
+        PlayerController.getAvPlay().prepareAsync();
+        return true;
+      };
+    };
+
+    globalThis.fetch = async (reqUrl) => {
+      const u = new URL(reqUrl);
+      if (u.pathname === "/session/stop") {
+        if (stopMode === "ok") {
+          return jsonResponse(200, { ok: true, alsaRestored: true });
+        }
+        throw new TypeError("ECONNREFUSED");
+      }
+      if (u.pathname === "/session/sync") {
+        throw new TypeError("ECONNREFUSED");
+      }
+      return jsonResponse(200, { ok: true });
+    };
+
+    const makeActiveState = (sid) => ({
+      token: 1,
+      originalUrl: "https://cdn.example/truehd-drain.mkv",
+      headers: {},
+      sourceType: "video/x-matroska",
+      embeddedIndex: 0,
+      streamIndex: 1,
+      tracks: [{ embeddedTrackIndex: 0, streamIndex: 1, codec: "A_TRUEHD" }],
+      sessionId: sid,
+      baseUrl: "http://127.0.0.1:8103",
+      openRequested: true,
+      active: true,
+      preparing: false,
+      reloadingAvPlay: false,
+      switchingTrack: false,
+      fallingBack: false,
+      cancelled: false,
+      paused: false,
+      buffering: true,
+      bufferingReported: true,
+      resumePlayback: true,
+      lastPositionMs: 12_000,
+      gainDb: 0,
+      consecutiveSyncFailures: 4,
+      syncTimer: null,
+      controlChain: Promise.resolve()
+    });
+
+    const waitForCondition = async (pred, timeoutMs = 600) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (pred()) return true;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      return pred();
+    };
+
+    // 1. Confirmed /session/stop (200 OK) reloads AVPlay immediately without waiting 120 ms
+    setupFakeAvPlay();
+    stopMode = "ok";
+    PlayerController.vetroAudioBridgeAvPlayAudioDisabled = true;
+    PlayerController.vetroAudioBridgeState = makeActiveState("sess-stop-ok");
+    const tOkStart = Date.now();
+    PlayerController.notifyVetroAudioBridgeBuffering(false);
+    const okOpened = await waitForCondition(() => openTimes.length === 1);
+    assert.equal(okOpened, true, "confirmed /session/stop must reload AVPlay");
+    assert.ok(
+      openTimes[0] - tOkStart < 80,
+      `confirmed /session/stop should reload immediately (elapsed=${openTimes[0] - tOkStart}ms)`
+    );
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 2. Unconfirmed /session/stop (ECONNREFUSED) waits the full DEC1 drain window before opening DEC0 AVPlay
+    resetLocal();
+    setupFakeAvPlay();
+    stopMode = "fail";
+    PlayerController.vetroAudioBridgeAvPlayAudioDisabled = true;
+    PlayerController.vetroAudioBridgeState = makeActiveState("sess-stop-fail");
+    const tFailStart = Date.now();
+    PlayerController.notifyVetroAudioBridgeBuffering(false);
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(openTimes.length, 0, "must not open DEC0 AVPlay before DEC1 drain window expires");
+    const failOpened = await waitForCondition(() => openTimes.length === 1, 600);
+    assert.equal(failOpened, true, "must reload AVPlay after DEC1 drain window");
+    assert.ok(
+      openTimes[0] - tFailStart >= 100,
+      `unconfirmed /session/stop must wait >=100ms before DEC0 reload (elapsed=${openTimes[0] - tFailStart}ms)`
+    );
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 3. Controller teardown during unconfirmed drain wait aborts reloadAvPlayForBridge cleanly
+    resetLocal();
+    setupFakeAvPlay();
+    stopMode = "fail";
+    PlayerController.vetroAudioBridgeAvPlayAudioDisabled = true;
+    PlayerController.vetroAudioBridgeState = makeActiveState("sess-stop-abort");
+    PlayerController.notifyVetroAudioBridgeBuffering(false);
+    await new Promise((r) => setTimeout(r, 30));
+    PlayerController.destroyed = true;
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(openTimes.length, 0, "destroyed controller must abort pending DEC0 AVPlay reload");
+  } finally {
+    PlayerController.currentPlaybackUrl = "";
+    resetLocal();
+    PlayerController.playWithAvPlay = originalPlayWithAvPlay;
+    PlayerController.getAvPlay = originalGetAvPlay;
+    globalThis.fetch = originalFetch;
+    PlayerController.video = originalVideo;
+    globalThis.__NUVIO_ENV__ = originalEnvOverride;
+    if (originalDrainOverride === undefined) {
+      delete globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__;
+    } else {
+      globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__ = originalDrainOverride;
+    }
+  }
+});

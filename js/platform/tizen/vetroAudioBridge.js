@@ -21,6 +21,7 @@ const SYNC_PAUSED_INTERVAL_MS = 2500;
 const BUFFERING_DEBOUNCE_MS = 200;
 const MAX_CONSECUTIVE_SYNC_FAILURES = 5;
 const MAX_GAIN_DB = 24;
+const UNCONFIRMED_STOP_DEC1_DRAIN_MS = 3800;
 
 const probeCache = new BoundedCache(MAX_PROBE_CACHE_ENTRIES);
 let circuitOpenUntilMs = 0;
@@ -1238,11 +1239,52 @@ async function runSyncTick(controller, state, { immediate = false } = {}) {
   }
 }
 
+function getUnconfirmedStopDrainMs() {
+  const override = Number(globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__);
+  if (Number.isFinite(override) && override >= 0) {
+    return override;
+  }
+  return UNCONFIRMED_STOP_DEC1_DRAIN_MS;
+}
+
+async function waitForUnconfirmedDec1Drain(controller, drainMs, expectedPlayToken) {
+  const targetMs = Math.max(0, Number(drainMs) || 0);
+  if (targetMs <= 0) {
+    return Boolean(
+      !controller.destroyed &&
+      controller.playRequestToken === expectedPlayToken &&
+      controller.vetroAudioBridgeState === null &&
+      controller.isUsingAvPlay?.()
+    );
+  }
+  const deadline = Date.now() + targetMs;
+  while (Date.now() < deadline) {
+    if (
+      controller.destroyed ||
+      controller.playRequestToken !== expectedPlayToken ||
+      controller.vetroAudioBridgeState !== null ||
+      !controller.isUsingAvPlay?.()
+    ) {
+      return false;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(50, remaining)));
+  }
+  return Boolean(
+    !controller.destroyed &&
+    controller.playRequestToken === expectedPlayToken &&
+    controller.vetroAudioBridgeState === null &&
+    controller.isUsingAvPlay?.()
+  );
+}
+
 async function fallbackFromBridge(controller, state) {
   if (!isStateActive(controller, state) || state.fallingBack) {
     return;
   }
   const wasPreparing = Boolean(state.preparing);
+  const fallbackPlayToken = controller.playRequestToken;
   state.fallingBack = true;
   state.preparing = false;
   state.reloadingAvPlay = false;
@@ -1262,10 +1304,13 @@ async function fallbackFromBridge(controller, state) {
   const sid = state.sessionId;
   const baseUrl = state.baseUrl || null;
   state.sessionId = null;
+  let stopConfirmed = false;
   if (sid) {
-    await stopVetroAudioSession(sid, { baseUrl }).catch(() => {});
+    const stopRes = await stopVetroAudioSession(sid, { baseUrl }).catch(() => null);
+    stopConfirmed = Boolean(stopRes && (stopRes.ok || stopRes.status === 404));
   } else {
-    await restoreVetroAudioAlsa({ baseUrl }).catch(() => {});
+    const restoreRes = await restoreVetroAudioAlsa({ baseUrl }).catch(() => null);
+    stopConfirmed = Boolean(restoreRes && restoreRes.ok);
   }
 
   if (controller.vetroAudioBridgeState === state) {
@@ -1297,6 +1342,19 @@ async function fallbackFromBridge(controller, state) {
     ? Math.max(0, Number(state.lastPositionMs) || 0)
     : readAvPlayPositionMs(controller, state.lastPositionMs);
   if (needsAvPlayReload && controller.isUsingAvPlay?.()) {
+    if (sid && !stopConfirmed) {
+      const safeToReload = await waitForUnconfirmedDec1Drain(
+        controller,
+        getUnconfirmedStopDrainMs(),
+        fallbackPlayToken
+      );
+      if (!safeToReload) {
+        if (!controller.destroyed && controller.vetroAudioBridgeState === null) {
+          emitFallbackReady();
+        }
+        return;
+      }
+    }
     let notifiedReady = false;
     await reloadAvPlayForBridge(controller, {
       url: state.originalUrl,
