@@ -249,7 +249,8 @@ export {
   normalizeHomeRowItem,
   formatEpisodeCode,
   resolveYoutubeId,
-  buildYoutubeEmbedUrl
+  buildYoutubeEmbedUrl,
+  homeTrailerCaptionOptions
 } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 
 export {

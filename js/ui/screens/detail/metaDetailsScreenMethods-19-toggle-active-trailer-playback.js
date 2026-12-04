@@ -381,6 +381,10 @@ export function createMetaDetailsScreenMethods19() {
       if (!nextId) {
         return false;
       }
+      // Detach the failing iframe's proxy listener before awaiting async
+      // resolution for the next candidate so follow-up error/state messages
+      // cannot skip candidates or launch concurrent playTrailer() calls.
+      this.destroyYoutubeTrailerPlayer?.();
       const settings = PlayerSettingsStore.get() || {};
       this.trailerSource = {
         kind: "youtube",
@@ -411,6 +415,15 @@ export function createMetaDetailsScreenMethods19() {
       preserveFocusRestore = false
     } = {}) {
       const token = this.detailLoadToken;
+      const playRequestToken = Number(this.trailerPlayRequestToken || 0) + 1;
+      this.trailerPlayRequestToken = playRequestToken;
+      const startDomGeneration = Number(this.trailerDomGeneration || 0);
+      const isStalePlayRequest = () =>
+        token !== this.detailLoadToken ||
+        this.trailerPlayRequestToken !== playRequestToken ||
+        Number(this.trailerDomGeneration || 0) !== startDomGeneration ||
+        !this.container ||
+        (Router?.getCurrent && Router.getCurrent() !== "detail");
       const requestedFocusRestore = preserveFocusRestore
         ? this.trailerFocusRestore || null
         : initiatedByUser
@@ -421,7 +434,7 @@ export function createMetaDetailsScreenMethods19() {
       // addon trailer while the background resolution is still in flight.
       if (!preserveSource) {
         const preferredSource = await this.resolvePreferredTrailerSource(this.meta);
-        if (token !== this.detailLoadToken || !this.container || (Router?.getCurrent && Router.getCurrent() !== "detail")) {
+        if (isStalePlayRequest()) {
           return;
         }
         if (preferredSource) {
@@ -437,7 +450,7 @@ export function createMetaDetailsScreenMethods19() {
         if (resolvedSource?.kind === "youtube" && typeof upgradeTrailerSourceWithVetroResolver === "function") {
           resolvedSource = await upgradeTrailerSourceWithVetroResolver(resolvedSource);
         }
-        if (token !== this.detailLoadToken || !this.container || (Router?.getCurrent && Router.getCurrent() !== "detail")) {
+        if (isStalePlayRequest()) {
           return;
         }
         this.trailerSource = resolvedSource;

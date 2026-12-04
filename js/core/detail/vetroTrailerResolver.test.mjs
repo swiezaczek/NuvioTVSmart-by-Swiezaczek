@@ -978,3 +978,247 @@ test("attachTrailerVideoStream omits default attribute and keeps tracks disabled
   destroyTrailerVideoStream(video);
   resetGlobals();
 });
+
+test("homeScreenContext re-exports homeTrailerCaptionOptions so Home Vetro trailers receive caption preferences", async () => {
+  resetGlobals();
+  const storage = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k)
+  };
+  const homeCtx = await import("../../ui/screens/home/homeScreenContext.js");
+  assert.equal(
+    typeof homeCtx.homeTrailerCaptionOptions,
+    "function",
+    "homeScreenContext must re-export homeTrailerCaptionOptions for homeScreenMethods-13"
+  );
+  PlayerSettingsStore.set(
+    {
+      trailerSubtitles: true,
+      subtitleStyle: { preferredLanguage: "pl" }
+    },
+    { silentSync: true }
+  );
+  assert.deepEqual(homeCtx.homeTrailerCaptionOptions(), {
+    captionsEnabled: true,
+    captionsLanguage: "pl"
+  });
+  PlayerSettingsStore.set({ trailerSubtitles: false }, { silentSync: true });
+  resetGlobals();
+});
+
+test("Detail playNextTrailerCandidate detaches failing YouTube iframe before async Vetro upgrade and stopTrailerPlayback cancels in-flight playTrailer", async () => {
+  const stripModule = (source) =>
+    source
+      .replace(/^import [\s\S]*?from\s+["'][^"']+["'];\r?\n/gm, "")
+      .replace(/^import\s+["'][^"']+["'];\r?\n/gm, "")
+      .replace(/^export /gm, "");
+
+  const [src01, src19, src20] = await Promise.all(
+    [
+      "../../ui/screens/detail/metaDetailsScreenMethods-01-get-route-state-key.js",
+      "../../ui/screens/detail/metaDetailsScreenMethods-19-toggle-active-trailer-playback.js",
+      "../../ui/screens/detail/metaDetailsScreenMethods-20-stop-trailer-playback.js"
+    ].map(async (rel) => stripModule(await readFile(new URL(rel, import.meta.url), "utf8")))
+  );
+
+  const pendingResolvers = [];
+  const messageListeners = new Set();
+  const fakeFrameWindow = { postMessage() {} };
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      if (type === "message") {
+        messageListeners.add(fn);
+      }
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") {
+        messageListeners.delete(fn);
+      }
+    }
+  };
+
+  const context = vm.createContext({
+    console,
+    Date,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Math,
+    Map,
+    Set,
+    Promise,
+    window: fakeWindow,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    shouldContinueTrailerInBackgroundOnBack: () => false,
+    focusWithoutScroll: () => {},
+    withResolvedTrailerSource: async (src) => src,
+    attachTrailerVideoSource: () => {},
+    detachTrailerVideoSource: () => {},
+    resolveTrailerManifestKind: () => "",
+    internals: {
+      Router: { getCurrent: () => "detail" },
+      t: (_k, _p, fallback) => fallback || "",
+      escapeHtml: (v) => String(v || ""),
+      buildInlineYoutubePlayerUrl: (id) => `https://proxy.example.test/?v=${id}`,
+      buildYoutubeEmbedUrl: (id) => `https://proxy.example.test/?v=${id}`,
+      resolveTrailerItems: () => [
+        { ytId: "ytFirst00001" },
+        { ytId: "ytSecond0002" },
+        { ytId: "ytThird00003" }
+      ],
+      resolveTrailerTrustedProxyOrigin: () => "https://proxy.example.test",
+      normalizeTrailerProxyStatePayload: (data) => ({
+        currentTime: Number(data?.currentTime || 0),
+        duration: Number(data?.duration || 0),
+        paused: Boolean(data?.paused),
+        muted: Boolean(data?.muted),
+        captionsEnabled: Boolean(data?.captionsEnabled),
+        loading: Boolean(data?.loading),
+        controllable: data?.controllable !== false
+      }),
+      LayoutPreferences: { get: () => ({}) },
+      PlayerSettingsStore: {
+        get: () => ({
+          trailerAutoplay: true,
+          trailerSubtitles: false,
+          subtitleStyle: { preferredLanguage: "en" }
+        })
+      },
+      attachTrailerVideoStream: async () => () => {},
+      destroyTrailerVideoStream: () => {},
+      upgradeTrailerSourceWithVetroResolver: (src) =>
+        new Promise((resolve) => {
+          pendingResolvers.push({ src, resolve });
+        }),
+      ScreenUtils: { indexFocusables() {} },
+      localizedGenreLabel: (g) => g,
+      contentTextDirection: () => "ltr",
+      renderLoadingIndicator: () => "",
+      detectQuality: () => "",
+      renderStreamAddonIcon: () => ""
+    }
+  });
+  context.globalThis = context;
+  vm.runInContext(
+    `${src01}\n${src19}\n${src20}\nglobalThis.api = Object.assign(createMetaDetailsScreenMethods01(), createMetaDetailsScreenMethods19(), createMetaDetailsScreenMethods20());`,
+    context
+  );
+
+  const createScreen = () => {
+    const syncSources = [];
+    const screen = Object.assign(Object.create(context.api), {
+      detailLoadToken: 7,
+      container: { querySelector: () => null },
+      meta: { name: "Test Movie", releaseInfo: "2024" },
+      isTrailerPlaying: true,
+      trailerPlaybackMode: "manual",
+      trailerMuted: false,
+      trailerDomGeneration: 1,
+      trailerVisualReady: false,
+      trailerProxyReadyReceived: true,
+      trailerUiRefs: { frame: { contentWindow: fakeFrameWindow } },
+      trailerSource: {
+        kind: "youtube",
+        ytId: "ytFirst00001",
+        embedUrl: "https://proxy.example.test/?v=ytFirst00001",
+        candidates: ["ytSecond0002", "ytThird00003"]
+      },
+      captureDetailFocus: () => ({ selector: '[data-action="playDefault"]' }),
+      stopTrailerProgressTimer() {},
+      stopTrailerControlsTimer() {},
+      stopTrailerProxyLoadingTimer() {},
+      detachTrailerMediaListeners() {},
+      startTrailerProgressTimer() {},
+      setTrailerControlsVisible() {},
+      restartTrailerAutoplayTimer() {},
+      postTrailerProxyCommand() {},
+      focusDetailDescriptor() {},
+      destroyYoutubeTrailerPlayer() {
+        if (this.trailerProxyMessageHandler) {
+          fakeWindow.removeEventListener("message", this.trailerProxyMessageHandler);
+          this.trailerProxyMessageHandler = null;
+        }
+        this.trailerProxyReadyReceived = false;
+      },
+      syncTrailerDom() {
+        syncSources.push(this.trailerSource);
+      }
+    });
+    screen.bindTrailerProxyMessaging();
+    return { screen, syncSources };
+  };
+
+  // Case 1: Dead yt1 iframe emits error followed immediately by controllable:false state while Vetro resolves yt2.
+  const { screen: s1, syncSources: sync1 } = createScreen();
+  for (const listener of Array.from(messageListeners)) {
+    listener({
+      source: fakeFrameWindow,
+      origin: "https://proxy.example.test",
+      data: { source: "nuvio-youtube-proxy", type: "error", videoId: "ytFirst00001" }
+    });
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingResolvers.length, 1, "should start Vetro resolution for ytSecond0002");
+  assert.equal(pendingResolvers[0].src.ytId, "ytSecond0002");
+
+  // Follow-up state message from dead yt1 iframe while yt2 is still resolving must be ignored (no double-skip to yt3).
+  for (const listener of Array.from(messageListeners)) {
+    listener({
+      source: fakeFrameWindow,
+      origin: "https://proxy.example.test",
+      data: { source: "nuvio-youtube-proxy", type: "state", controllable: false }
+    });
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(
+    pendingResolvers.length,
+    1,
+    "stale iframe controllable:false message must not skip ytSecond0002 or start a second Vetro resolution"
+  );
+
+  // Resolve yt2 via Vetro -> mounts direct video with fallbackYoutube preserving candidates/tried.
+  const first = pendingResolvers.shift();
+  first.resolve({
+    kind: "video",
+    streamType: "dash",
+    url: "http://127.0.0.1:8102/mpd?v=ytSecond0002",
+    ytId: "ytSecond0002",
+    fallbackYoutube: first.src
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sync1.length, 1);
+  assert.equal(sync1[0].kind, "video");
+  assert.equal(sync1[0].ytId, "ytSecond0002");
+  assert.deepEqual(Array.from(sync1[0].fallbackYoutube.candidates), ["ytThird00003"]);
+  assert.deepEqual(Array.from(sync1[0].fallbackYoutube.tried), ["ytFirst00001"]);
+
+  // Case 2: User presses Back (stopTrailerPlayback) while Vetro is still resolving yt2 -> must NOT resurrect trailer.
+  const { screen: s2, syncSources: sync2 } = createScreen();
+  assert.equal(s2.playNextTrailerCandidate(), true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingResolvers.length, 1);
+
+  s2.stopTrailerPlayback({ restartAutoplay: false, restoreFocus: false });
+  assert.equal(s2.isTrailerPlaying, false);
+
+  const cancelled = pendingResolvers.shift();
+  cancelled.resolve({
+    kind: "video",
+    streamType: "dash",
+    url: "http://127.0.0.1:8102/mpd?v=ytSecond0002",
+    ytId: "ytSecond0002",
+    fallbackYoutube: cancelled.src
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(
+    s2.isTrailerPlaying,
+    false,
+    "in-flight playTrailer must not resurrect after stopTrailerPlayback"
+  );
+  assert.equal(sync2.length, 0, "aborted playTrailer must not call syncTrailerDom");
+});
