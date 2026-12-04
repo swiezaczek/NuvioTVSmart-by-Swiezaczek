@@ -272,6 +272,7 @@ export function createDiscoverScreenMethods05() {
               catalogKey: String(selectedCatalog?.key || ""),
               genre: String(this.selectedGenre || "Default"),
               posterLabelsEnabled: this.layoutPrefs?.posterLabelsEnabled !== false,
+              landscapePostersEnabled: Boolean(this.layoutPrefs?.modernLandscapePostersEnabled),
               renderedCount: renderItems.length,
               firstItem: renderItems[0],
               lastItem: renderItems[renderItems.length - 1]

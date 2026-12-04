@@ -349,6 +349,7 @@ export function createFolderDetailScreenMethods01() {
           }
         });
         this.sourceTabs = this.tabs.filter((tab) => !tab.isAllTab);
+        this.isRestoringFocusFromBack = Boolean(restored);
         if (!this.useHomeFollowLayout) {
           this.rebuildAllTab();
         }

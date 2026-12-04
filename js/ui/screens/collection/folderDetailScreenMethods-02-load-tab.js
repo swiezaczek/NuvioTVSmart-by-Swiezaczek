@@ -273,22 +273,27 @@ export function createFolderDetailScreenMethods02() {
         if (current) {
           return;
         }
+        if (this.restoredFollowLayoutFocusState && HomeScreen.restoreModernFocusState.call(this, this.restoredFollowLayoutFocusState)) {
+          this.restoredFocusedItem = null;
+          this.restoredFollowLayoutFocusState = null;
+          this.isRestoringFocusFromBack = false;
+          return;
+        }
         const identityTarget = this.findRestoredFocusedItem();
         if (identityTarget) {
           HomeScreen.setFocusedNode.call(this, identityTarget);
           this.lastMainFocus = identityTarget;
           HomeScreen.rememberMainRowFocus.call(this, identityTarget);
           HomeScreen.ensureTrackHorizontalVisibility.call(this, identityTarget);
+          HomeScreen.ensureMainVerticalVisibility?.call(this, identityTarget);
           HomeScreen.scheduleModernHeroUpdate.call(this, identityTarget);
           HomeScreen.scheduleFocusedPosterFlow.call(this, identityTarget);
           this.restoredFocusedItem = null;
           this.restoredFollowLayoutFocusState = null;
+          this.isRestoringFocusFromBack = false;
           return;
         }
-        if (this.restoredFollowLayoutFocusState && HomeScreen.restoreModernFocusState.call(this, this.restoredFollowLayoutFocusState)) {
-          this.restoredFollowLayoutFocusState = null;
-          return;
-        }
+        this.isRestoringFocusFromBack = false;
         ScreenUtils.setInitialFocus(this.container, HomeScreen.getInitialFocusSelector.call(this));
         const target = this.container?.querySelector(".home-main .focusable.focused") || null;
         if (target) {

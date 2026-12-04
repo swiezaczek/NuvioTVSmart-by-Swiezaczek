@@ -68,6 +68,12 @@ export function createCatalogSeeAllScreenMethods01() {
       this.nextSkip = Number(snapshot.nextSkip || 0);
       this.hasMore = params?.supportsSkip !== false && Boolean(snapshot.hasMore);
       this.lastFocusedKey = snapshot.lastFocusedKey ? String(snapshot.lastFocusedKey) : null;
+      if (this.lastFocusedKey) {
+        const focusedIndex = this.items.findIndex((item, idx) => `item:${item?.id || idx}` === this.lastFocusedKey);
+        if (focusedIndex >= this.renderedItemsLimit) {
+          this.renderedItemsLimit = focusedIndex + 1;
+        }
+      }
       this.savedScrollTop = Number(snapshot.savedScrollTop || 0);
       this.pendingRestoreFocus = true;
       this.preserveViewportOnNextRender = false;

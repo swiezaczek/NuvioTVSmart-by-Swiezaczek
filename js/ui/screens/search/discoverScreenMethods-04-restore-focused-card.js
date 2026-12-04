@@ -57,7 +57,8 @@ export function createDiscoverScreenMethods04() {
       if (scrollMode !== "none") {
         scrollNodeIntoContainerView(target, this.getContentScroller(), {
           center: scrollMode === "center",
-          padding: 20
+          padding: 20,
+          behavior: "auto"
         });
       }
       this.lastFocusedKey = target.dataset.focusKey || this.lastFocusedKey;

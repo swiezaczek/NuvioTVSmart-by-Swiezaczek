@@ -236,6 +236,7 @@ export function createFolderDetailScreenMethods03() {
       // Catalog sources resolve independently. Preserve the live TV-navigation state
       // before replacing the layout so an arriving row cannot send focus to the top.
       const liveFocusState = HomeScreen.captureCurrentContentFocusState.call(this);
+      const effectiveFocusState = liveFocusState || this.restoredFollowLayoutFocusState || null;
       const enterClass = ScreenUtils.routeEnterClass(this, this.folderRouteEnterPending, " nuvio-route-slide-enter");
       this.folderRouteEnterPending = false;
       this.rows = buildFolderSourceRows(this.tabs || []);
@@ -259,8 +260,8 @@ export function createFolderDetailScreenMethods03() {
         showPosterLabels: false,
         showCatalogTypeSuffix: this.layoutPrefs?.catalogTypeSuffixEnabled !== false,
         preferLandscapePosters: modernLandscapePostersEnabled,
-        focusedRowKey: liveFocusState?.rowKey || "",
-        focusedItemIndex: Number.isFinite(liveFocusState?.itemIndex) ? liveFocusState.itemIndex : -1,
+        focusedRowKey: effectiveFocusState?.rowKey || "",
+        focusedItemIndex: Number.isFinite(effectiveFocusState?.itemIndex) ? effectiveFocusState.itemIndex : -1,
         expandFocusedPoster: false,
         buildModernHeroPresentation,
         renderContinueWatchingSection,

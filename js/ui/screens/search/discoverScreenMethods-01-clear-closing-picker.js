@@ -111,7 +111,7 @@ export function createDiscoverScreenMethods01() {
     },
     captureRouteState() {
       this.captureViewState();
-      const methods = {
+      return {
         selectedType: String(this.selectedType || "movie"),
         catalogs: Array.isArray(this.catalogs) ? [...this.catalogs] : [],
         selectedCatalogKey: String(this.selectedCatalogKey || ""),
@@ -151,6 +151,16 @@ export function createDiscoverScreenMethods01() {
       this.lastFocusedAction = String(snapshot.lastFocusedAction || "discoverFilterType");
       this.lastFocusedKey = snapshot.lastFocusedKey ? String(snapshot.lastFocusedKey) : null;
       this.lastFocusedDiscoverItemId = String(snapshot.lastFocusedDiscoverItemId || "");
+      if (this.lastFocusedKey || this.lastFocusedDiscoverItemId) {
+        const focusedIndex = this.items.findIndex(
+          (item, idx) =>
+            (this.lastFocusedKey && `item:${item?.id || idx}` === this.lastFocusedKey) ||
+            (this.lastFocusedDiscoverItemId && String(item?.id || "") === this.lastFocusedDiscoverItemId)
+        );
+        if (focusedIndex >= this.renderedItemsLimit) {
+          this.renderedItemsLimit = focusedIndex + 1;
+        }
+      }
       this.savedScrollTop = Number(snapshot.savedScrollTop || 0);
       this.rowFocusedIndexByRow =
         snapshot.rowFocusedIndexByRow && typeof snapshot.rowFocusedIndexByRow === "object" ? { ...snapshot.rowFocusedIndexByRow } : {};

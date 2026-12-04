@@ -90,7 +90,8 @@ export function createCatalogSeeAllScreenMethods02() {
       if (scrollMode !== "none") {
         scrollNodeIntoContainerView(target, shell, {
           center: scrollMode === "center",
-          padding: 20
+          padding: 20,
+          behavior: "auto"
         });
       }
       this.lastFocusedKey = target.dataset.focusKey || this.lastFocusedKey;
@@ -210,6 +211,8 @@ export function createCatalogSeeAllScreenMethods02() {
       if (!node) {
         return false;
       }
+      this.savedScrollTop = this.container?.querySelector(".seeall-shell")?.scrollTop || this.savedScrollTop || 0;
+      this.lastFocusedKey = String(node.dataset.focusKey || this.lastFocusedKey || "");
       Router.navigate("detail", {
         itemId: node.dataset.itemId,
         itemType: node.dataset.itemType || "movie",

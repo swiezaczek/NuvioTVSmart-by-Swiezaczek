@@ -154,6 +154,7 @@ export function createDiscoverScreenMethods03() {
         return false;
       }
       this.savedScrollTop = this.container?.querySelector(".discover-main")?.scrollTop || 0;
+      this.lastFocusedAction = "openDetail";
       this.lastFocusedKey = String(node.dataset.focusKey || this.lastFocusedKey || "");
       this.lastFocusedDiscoverItemId = String(node.dataset.itemId || "");
       Router.navigate("detail", {
