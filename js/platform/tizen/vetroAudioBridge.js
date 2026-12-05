@@ -24,6 +24,7 @@ const MAX_GAIN_DB = 24;
 const UNCONFIRMED_STOP_DEC1_DRAIN_MS = 3800;
 
 const probeCache = new BoundedCache(MAX_PROBE_CACHE_ENTRIES);
+const seekStartUnsupportedBaseUrls = new Set();
 let circuitOpenUntilMs = 0;
 let activeBaseUrl = null;
 let lastHealthyBaseUrl = null;
@@ -409,6 +410,7 @@ export function resetVetroAudioBridgeCircuitBreaker() {
   cachedHealth = null;
   healthInFlight = null;
   probeCache.clear();
+  seekStartUnsupportedBaseUrls.clear();
 }
 
 export function __resetVetroAudioBridgeForTests() {
@@ -714,7 +716,11 @@ export async function playVetroAudioSession(sessionId, positionMs = null) {
   });
 }
 
-export async function pauseVetroAudioSession(sessionId, positionMs = null) {
+export async function pauseVetroAudioSession(
+  sessionId,
+  positionMs = null,
+  { preferredBaseUrl = null } = {}
+) {
   if (!sessionId) {
     return { ok: false, status: 0, data: null, error: "missing-session" };
   }
@@ -725,8 +731,66 @@ export async function pauseVetroAudioSession(sessionId, positionMs = null) {
   return requestVetroAudioBridge("/session/pause", {
     method: "POST",
     body,
-    timeoutMs: CONTROL_TIMEOUT_MS
+    timeoutMs: CONTROL_TIMEOUT_MS,
+    preferredBaseUrl
   });
+}
+
+export async function seekStartVetroAudioSession(
+  sessionId,
+  targetMs = null,
+  { fallbackToPause = false, preferredBaseUrl = null } = {}
+) {
+  if (!sessionId) {
+    return { ok: false, status: 0, data: null, error: "missing-session" };
+  }
+  const normalizedTargetMs =
+    targetMs != null && Number.isFinite(Number(targetMs))
+      ? Math.max(0, Math.round(Number(targetMs)))
+      : null;
+  const cachedBaseUrl =
+    trimTrailingSlash(preferredBaseUrl || "") ||
+    activeBaseUrl ||
+    lastHealthyBaseUrl ||
+    getVetroAudioBridgeCandidateBaseUrls({ preferredBaseUrl })[0] ||
+    null;
+  if (cachedBaseUrl && seekStartUnsupportedBaseUrls.has(cachedBaseUrl)) {
+    if (fallbackToPause) {
+      return pauseVetroAudioSession(sessionId, normalizedTargetMs, { preferredBaseUrl });
+    }
+    return {
+      ok: false,
+      status: 404,
+      data: { ok: false, error: "Not found" },
+      baseUrl: cachedBaseUrl,
+      error: "Not found"
+    };
+  }
+  const body = { sessionId };
+  if (normalizedTargetMs != null) {
+    body.targetMs = normalizedTargetMs;
+  }
+  const res = await requestVetroAudioBridge("/session/seek-start", {
+    method: "POST",
+    body,
+    timeoutMs: CONTROL_TIMEOUT_MS,
+    preferredBaseUrl
+  });
+  const isLegacyNotFound =
+    res.status === 404 &&
+    String(res.error || res.data?.error || "")
+      .trim()
+      .toLowerCase() === "not found";
+  if (isLegacyNotFound) {
+    const cacheKey = trimTrailingSlash(res.baseUrl || cachedBaseUrl || "");
+    if (cacheKey) {
+      seekStartUnsupportedBaseUrls.add(cacheKey);
+    }
+    if (fallbackToPause) {
+      return pauseVetroAudioSession(sessionId, normalizedTargetMs, { preferredBaseUrl });
+    }
+  }
+  return res;
 }
 
 export async function seekVetroAudioSession(sessionId, positionMs = 0, paused = false) {
@@ -1110,10 +1174,13 @@ function scheduleSyncLoop(controller, state) {
     return;
   }
   clearSyncTimer(state);
-  const delayMs =
-    state.paused || state.preparing || controller.startupAudioGateActive || !controller.isPlaying
-      ? SYNC_PAUSED_INTERVAL_MS
-      : SYNC_PLAYING_INTERVAL_MS;
+  const usePlayingInterval = Boolean(
+    (controller.isPlaying || state.playDispatched) &&
+    !state.paused &&
+    !state.preparing &&
+    !controller.startupAudioGateActive
+  );
+  const delayMs = usePlayingInterval ? SYNC_PLAYING_INTERVAL_MS : SYNC_PAUSED_INTERVAL_MS;
   state.syncTimer = setTimeout(() => {
     state.syncTimer = null;
     void runSyncTick(controller, state).finally(() => {
@@ -2199,6 +2266,9 @@ export function createVetroAudioBridgeMethods() {
           avplayState === "PLAYING"
         ) {
           state.playDispatched = true;
+          state.seekPaused = false;
+          state.buffering = false;
+          state.bufferingReported = false;
           const posMs = readAvPlayPositionMs(this, currentPositionMs);
           state.lastPositionMs = posMs;
           await enqueueBridgeControl(this, state, () =>
@@ -2339,7 +2409,7 @@ export function createVetroAudioBridgeMethods() {
       }
       clearBufferingTimer(state);
       state.seekSettleToken = Number(state.seekSettleToken || 0) + 1;
-      const seekPosMs = Math.max(0, Number(targetMs) || 0);
+      const seekPosMs = Math.max(0, Math.round(Number(targetMs) || 0));
       state.lastPositionMs = seekPosMs;
       const avplayState = String(this.getAvPlayState?.() || "").toUpperCase();
       const daemonAlreadyPausedBeforeStart = Boolean(
@@ -2355,11 +2425,29 @@ export function createVetroAudioBridgeMethods() {
       state.seekPaused = true;
       state.buffering = true;
       state.bufferingReported = false;
-      if (state.sessionId && state.active && !daemonAlreadyPausedBeforeStart) {
-        void enqueueBridgeControl(this, state, () =>
-          pauseVetroAudioSession(state.sessionId, seekPosMs)
+      const candidateBaseUrl =
+        trimTrailingSlash(state.baseUrl || "") ||
+        activeBaseUrl ||
+        lastHealthyBaseUrl ||
+        getVetroAudioBridgeCandidateBaseUrls({ preferredBaseUrl: state.baseUrl })[0] ||
+        null;
+      const seekStartUnsupported = Boolean(
+        candidateBaseUrl && seekStartUnsupportedBaseUrls.has(candidateBaseUrl)
+      );
+      if (
+        state.sessionId &&
+        state.active &&
+        !state.reloadingAvPlay &&
+        !(seekStartUnsupported && daemonAlreadyPausedBeforeStart)
+      ) {
+        return enqueueBridgeControl(this, state, () =>
+          seekStartVetroAudioSession(state.sessionId, seekPosMs, {
+            fallbackToPause: !daemonAlreadyPausedBeforeStart,
+            preferredBaseUrl: state.baseUrl || null
+          })
         );
       }
+      return null;
     },
     notifyVetroAudioBridgeSeekSettled(actualMs = 0, { success = true } = {}) {
       const state = this.vetroAudioBridgeState;

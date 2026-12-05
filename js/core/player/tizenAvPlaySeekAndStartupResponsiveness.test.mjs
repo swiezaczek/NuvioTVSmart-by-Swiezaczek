@@ -824,27 +824,31 @@ test("vetroAudioBridge flushes immediate buffering recovery sync after controlIn
     );
 
     // Seek during the 200ms buffering debounce window (buffering:true, bufferingReported:false)
-    // must still send /session/pause even if playDispatched was cleared, and chained seek must skip duplicate pause.
+    // must still send /session/seek-start even if playDispatched was cleared, and chained seek must also pre-seek via /session/seek-start.
     state.playDispatched = false;
     state.buffering = true;
     state.bufferingReported = false;
     state.seekPaused = false;
     PlayerController.notifyVetroAudioBridgeSeekStart(90_000);
     await new Promise((r) => setTimeout(r, 20));
-    const pauseCountAfterFirst = calls.filter((c) => c.route === "/session/pause").length;
+    const seekStartCalls1 = calls.filter((c) => c.route === "/session/seek-start");
     assert.equal(
-      pauseCountAfterFirst,
+      seekStartCalls1.length,
       1,
-      "debounced buffering must not suppress initial seek /session/pause"
+      "debounced buffering must not suppress initial /session/seek-start"
     );
+    assert.equal(seekStartCalls1[0].body.targetMs, 90_000);
 
     PlayerController.notifyVetroAudioBridgeSeekStart(120_000);
     await new Promise((r) => setTimeout(r, 20));
+    const seekStartCalls2 = calls.filter((c) => c.route === "/session/seek-start");
     assert.equal(
-      calls.filter((c) => c.route === "/session/pause").length,
-      1,
-      "chained seek while already seekPaused must skip duplicate /session/pause"
+      seekStartCalls2.length,
+      2,
+      "chained seek while already seekPaused must pre-seek new target via /session/seek-start"
     );
+    assert.equal(seekStartCalls2[1].body.targetMs, 120_000);
+    assert.equal(calls.filter((c) => c.route === "/session/pause").length, 0);
   } finally {
     PlayerController.stopVetroAudioBridge?.({ skipRemoteStop: true });
     __resetVetroAudioBridgeForTests();
@@ -1413,4 +1417,50 @@ test("seek watchdog rebases retry budget after slow inFlight/unsettled seek, blo
     );
     dtsBufferingScreen.stopSeekLoadingWatchdog();
   });
+});
+
+test("seekAvPlayTo flushes notifyVetroAudioBridgeSeekStart before calling avplay.seekTo and aborts if superseded", async () => {
+  const order = [];
+  let resolveSeekStart = null;
+  const avplay = {
+    getState: () => "PLAYING",
+    getCurrentTime: () => 60_000,
+    seekTo: (ms, onSuccess) => {
+      order.push(`nativeSeekTo:${ms}`);
+      onSuccess?.();
+    }
+  };
+  const { controller } = createControllerHarness(avplay);
+  controller.notifyVetroAudioBridgeSeekStart = (targetMs) => {
+    order.push(`seekStart:${targetMs}`);
+    return new Promise((resolve) => {
+      resolveSeekStart = () => {
+        order.push(`seekStartDone:${targetMs}`);
+        resolve();
+      };
+    });
+  };
+
+  // 1. Seek waits for seekStartPromise before calling native avplay.seekTo
+  assert.equal(controller.seekAvPlayTo(120_000), true);
+  assert.deepEqual(order, ["seekStart:120000"], "native seekTo must wait for seek-start flush");
+  resolveSeekStart();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(
+    order,
+    ["seekStart:120000", "seekStartDone:120000", "nativeSeekTo:120000"],
+    "native seekTo executes immediately after seek-start resolves"
+  );
+
+  // 2. If superseded (token changes) before seekStartPromise resolves, stale native seekTo is skipped
+  order.length = 0;
+  assert.equal(controller.seekAvPlayTo(180_000), true);
+  controller.avplaySeekRequestToken += 1;
+  resolveSeekStart();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(
+    order,
+    ["seekStart:180000", "seekStartDone:180000"],
+    "superseded seek must skip stale native avplay.seekTo"
+  );
 });

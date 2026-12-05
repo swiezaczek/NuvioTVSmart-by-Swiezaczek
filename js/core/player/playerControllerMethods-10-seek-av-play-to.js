@@ -85,7 +85,7 @@ export function createPlayerControllerMethods10() {
       this.avplaySeekInFlight = true;
       this.avplayActiveSeekTargetMs = normalizedTargetMs;
       this.stopAvPlayTickTimer();
-      this.notifyVetroAudioBridgeSeekStart?.(normalizedTargetMs);
+      const seekStartPromise = this.notifyVetroAudioBridgeSeekStart?.(normalizedTargetMs);
 
       if (emitEvents) {
         this.avplayReady = false;
@@ -300,78 +300,105 @@ export function createPlayerControllerMethods10() {
         return true;
       };
 
-      this.avplaySeekTimeoutTimer = setTimeout(() => {
-        if (settled) {
-          return;
+      const dispatchNativeSeek = () => {
+        if (settled || seekToken !== Number(this.avplaySeekRequestToken || 0) || !this.isUsingAvPlay()) {
+          return false;
         }
-        settled = true;
-        if (seekToken !== Number(this.avplaySeekRequestToken || 0) || !this.isUsingAvPlay()) {
-          return;
-        }
-        this.clearAvPlaySeekTimeout();
-        this.avplaySeekSettledAt = Date.now();
-        this.avplayLastSeekOutcome = {
-          success: false,
-          targetMs: normalizedTargetMs,
-          elapsedMs: Math.max(0, this.avplaySeekSettledAt - seekStartedAt),
-          timedOut: true
-        };
-
-        const failedPlaybackEngine = this.playbackEngine;
-        const timeoutError = "PLAYER_ERROR_SEEK_FAILED (timeout)";
-        logTizenAvPlayDebug("Tizen AVPlay seek timed out; tearing down player", {
-          targetMs: normalizedTargetMs,
-          timeoutMs: AVPLAY_SEEK_TIMEOUT_MS
-        });
-        this.cancelProgressSyncAfterSeek();
-        this.notifyVetroAudioBridgeError?.();
-        this.teardownAvPlay();
-        this.playbackEngine = "none";
-        this.isPlaying = false;
-        this.syncPlaybackKeepAwake();
-        this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode("timeout");
-        this.emitVideoEvent("error", {
-          playbackEngine: failedPlaybackEngine,
-          mediaErrorCode: this.lastPlaybackErrorCode,
-          avplayError: timeoutError,
-          seekTimeout: true
-        });
-      }, AVPLAY_SEEK_TIMEOUT_MS);
-
-      try {
-        if (typeof avplay.seekTo === "function") {
-          // Samsung documents seekTo as asynchronous: no other AVPlay API may
-          // be called until one of these callbacks has completed the seek.
-          avplay.seekTo(
-            normalizedTargetMs,
-            () => settle(true),
-            (errorValue) => {
-              if (isInvalidStateError(errorValue) && tryJumpFallback(errorValue)) {
-                return;
-              }
-              settle(false, errorValue);
-            }
-          );
-        } else {
-          const currentMs = Number(avplay.getCurrentTime?.() || 0);
-          if (normalizedTargetMs > currentMs && typeof avplay.jumpForward === "function") {
-            avplay.jumpForward(normalizedTargetMs - currentMs);
-            settle(true);
-          } else if (normalizedTargetMs < currentMs && typeof avplay.jumpBackward === "function") {
-            avplay.jumpBackward(currentMs - normalizedTargetMs);
-            settle(true);
-          } else if (normalizedTargetMs === currentMs) {
-            settle(true);
-          } else {
-            settle(false, "seek_not_supported");
-            return false;
+        this.avplaySeekTimeoutTimer = setTimeout(() => {
+          if (settled) {
+            return;
           }
+          settled = true;
+          if (seekToken !== Number(this.avplaySeekRequestToken || 0) || !this.isUsingAvPlay()) {
+            return;
+          }
+          this.clearAvPlaySeekTimeout();
+          this.avplaySeekSettledAt = Date.now();
+          this.avplayLastSeekOutcome = {
+            success: false,
+            targetMs: normalizedTargetMs,
+            elapsedMs: Math.max(0, this.avplaySeekSettledAt - seekStartedAt),
+            timedOut: true
+          };
+
+          const failedPlaybackEngine = this.playbackEngine;
+          const timeoutError = "PLAYER_ERROR_SEEK_FAILED (timeout)";
+          logTizenAvPlayDebug("Tizen AVPlay seek timed out; tearing down player", {
+            targetMs: normalizedTargetMs,
+            timeoutMs: AVPLAY_SEEK_TIMEOUT_MS
+          });
+          this.cancelProgressSyncAfterSeek();
+          this.notifyVetroAudioBridgeError?.();
+          this.teardownAvPlay();
+          this.playbackEngine = "none";
+          this.isPlaying = false;
+          this.syncPlaybackKeepAwake();
+          this.lastPlaybackErrorCode = this.mapAvPlayErrorToMediaCode("timeout");
+          this.emitVideoEvent("error", {
+            playbackEngine: failedPlaybackEngine,
+            mediaErrorCode: this.lastPlaybackErrorCode,
+            avplayError: timeoutError,
+            seekTimeout: true
+          });
+        }, AVPLAY_SEEK_TIMEOUT_MS);
+
+        try {
+          if (typeof avplay.seekTo === "function") {
+            // Samsung documents seekTo as asynchronous: no other AVPlay API may
+            // be called until one of these callbacks has completed the seek.
+            avplay.seekTo(
+              normalizedTargetMs,
+              () => settle(true),
+              (errorValue) => {
+                if (isInvalidStateError(errorValue) && tryJumpFallback(errorValue)) {
+                  return;
+                }
+                settle(false, errorValue);
+              }
+            );
+          } else {
+            const currentMs = Number(avplay.getCurrentTime?.() || 0);
+            if (normalizedTargetMs > currentMs && typeof avplay.jumpForward === "function") {
+              avplay.jumpForward(normalizedTargetMs - currentMs);
+              settle(true);
+            } else if (normalizedTargetMs < currentMs && typeof avplay.jumpBackward === "function") {
+              avplay.jumpBackward(currentMs - normalizedTargetMs);
+              settle(true);
+            } else if (normalizedTargetMs === currentMs) {
+              settle(true);
+            } else {
+              settle(false, "seek_not_supported");
+              return false;
+            }
+          }
+          return true;
+        } catch (error) {
+          settle(false, error);
+          return false;
         }
+      };
+
+      if (seekStartPromise && typeof seekStartPromise.then === "function") {
+        let waitTimer = null;
+        Promise.race([
+          Promise.resolve(seekStartPromise).catch(() => {}),
+          new Promise((resolve) => {
+            waitTimer = setTimeout(resolve, 300);
+          })
+        ])
+          .finally(() => {
+            if (waitTimer != null) {
+              clearTimeout(waitTimer);
+              waitTimer = null;
+            }
+          })
+          .then(() => {
+            dispatchNativeSeek();
+          });
         return true;
-      } catch (error) {
-        settle(false, error);
-        return false;
       }
+
+      return dispatchNativeSeek();
     },
     seekToSeconds(targetSeconds, { exact = false, paused = this.video?.paused, queueIfInFlight = false } = {}) {
       const seconds = Number(targetSeconds || 0);

@@ -21,7 +21,8 @@ const {
   isVetroAudioBridgeEnabledAndConfigured,
   isVetroLosslessBridgeTrack,
   pickVetroStartupAudioTrack,
-  resetVetroAudioBridgeCircuitBreaker
+  resetVetroAudioBridgeCircuitBreaker,
+  seekStartVetroAudioSession
 } = await import("./vetroAudioBridge.js");
 const { PlayerController } = await import("../../core/player/playerController.js");
 const { createPlayerScreenMethods40 } =
@@ -1461,6 +1462,12 @@ test("control commands serialize FIFO (pause -> seek -> play), teardown bypasses
       if (forceTransportFail && path !== "/session/stop" && path !== "/health") {
         throw new TypeError("simulated network error");
       }
+      if (path === "/session/seek-start") {
+        order.push(`seek-start:${body.targetMs}:start`);
+        await new Promise((r) => setTimeout(r, 35));
+        order.push("seek-start:end");
+        return jsonResponse(200, { ok: true });
+      }
       if (path === "/session/pause") {
         order.push("pause:start");
         await new Promise((r) => setTimeout(r, 35));
@@ -1522,8 +1529,8 @@ test("control commands serialize FIFO (pause -> seek -> play), teardown bypasses
 
     assert.deepEqual(
       order,
-      ["pause:start", "pause:end", "seek:123456:paused=false", "play:123456"],
-      "pause MUST complete before seek and play reach the multi-threaded daemon"
+      ["seek-start:120000:start", "seek-start:end", "seek:123456:paused=false", "play:123456"],
+      "seek-start MUST complete before seek and play reach the multi-threaded daemon"
     );
 
     // Trip circuit breaker AND disable setting, then verify /session/stop STILL fires for ALSA restore!
@@ -2776,6 +2783,12 @@ test("Lossless -> Native awaits /session/stop before avplay.open(), sync does no
       const path = new URL(url).pathname;
       const body = init.body ? JSON.parse(init.body) : {};
       fetchLog.push({ path, body, keepalive: Boolean(init.keepalive) });
+      if (path === "/session/seek-start") {
+        events.push("seek-start:start");
+        await pauseGate;
+        events.push("seek-start:end");
+        return jsonResponse(200, { ok: true, state: "PAUSED" });
+      }
       if (path === "/session/pause") {
         events.push("pause:start");
         await pauseGate;
@@ -2849,9 +2862,9 @@ test("Lossless -> Native awaits /session/stop before avplay.open(), sync does no
     pauseGateRelease();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(
-      events.filter((e) => e.startsWith("pause:") || e.startsWith("seek:")),
-      ["pause:start", "pause:end", "seek:14350"],
-      "seek must execute after pause using fresh live AVPlay position"
+      events.filter((e) => e.startsWith("seek-start:") || e.startsWith("seek:")),
+      ["seek-start:start", "seek-start:end", "seek:14350"],
+      "seek must execute after seek-start using fresh live AVPlay position"
     );
 
     // 2. Lossless -> Native must wait for /session/stop to finish BEFORE calling avplay.open()
@@ -4480,5 +4493,256 @@ test("fallbackFromBridge delays AVPlay DEC0 reload only when /session/stop is un
     } else {
       globalThis.__NUVIO_VETRO_UNCONFIRMED_STOP_WAIT_MS__ = originalDrainOverride;
     }
+  }
+});
+
+test("notifyVetroAudioBridgeSeekStart sends /session/seek-start on paused/chained/buffered seeks, caches legacy 404 'Not found' per baseUrl, and never falls back on session-expired 404", async () => {
+  resetAll();
+  const originalFetch = globalThis.fetch;
+  const originalGetAvPlayState = PlayerController.getAvPlayState;
+  const originalIsPlaying = PlayerController.isPlaying;
+  try {
+    let avplayState = "PAUSED";
+    PlayerController.getAvPlayState = () => avplayState;
+    PlayerController.isPlaying = false;
+    globalThis.webapis = { avplay: { getState: () => avplayState } };
+
+    const calls = [];
+    let seekStartMode = "ok";
+    globalThis.fetch = async (url, init = {}) => {
+      const u = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : {};
+      calls.push({ baseUrl: u.origin, path: u.pathname, body });
+      if (u.pathname === "/session/seek-start") {
+        if (seekStartMode === "legacy-404") {
+          return jsonResponse(404, { ok: false, error: "Not found" });
+        }
+        if (seekStartMode === "no-matching-session") {
+          return jsonResponse(404, { ok: false, error: "No matching session" });
+        }
+        if (seekStartMode === "no-active-daemon") {
+          return jsonResponse(404, { ok: false, error: "No active daemon session" });
+        }
+      }
+      return jsonResponse(200, { ok: true, sessionId: body.sessionId });
+    };
+
+    const makeState = (baseUrl, overrides = {}) => ({
+      token: 1,
+      originalUrl: "https://cdn.example/preseek.mkv",
+      headers: {},
+      embeddedIndex: 0,
+      sessionId: "sess-preseek-1",
+      baseUrl,
+      openRequested: true,
+      active: true,
+      preparing: false,
+      reloadingAvPlay: false,
+      switchingTrack: false,
+      fallingBack: false,
+      cancelled: false,
+      paused: true,
+      playDispatched: false,
+      seekPaused: false,
+      buffering: false,
+      bufferingReported: false,
+      lastPositionMs: 10_000,
+      gainDb: 0,
+      syncTimer: null,
+      controlChain: Promise.resolve(),
+      ...overrides
+    });
+
+    // 1. Modern bridge: paused, chained, and buffered seeks all dispatch /session/seek-start
+    PlayerController.vetroAudioBridgeState = makeState("http://127.0.0.1:8103", {
+      paused: true,
+      playDispatched: false
+    });
+    PlayerController.notifyVetroAudioBridgeSeekStart(45_000);
+    PlayerController.notifyVetroAudioBridgeSeekStart(90_000);
+    PlayerController.vetroAudioBridgeState.buffering = true;
+    PlayerController.vetroAudioBridgeState.bufferingReported = true;
+    PlayerController.notifyVetroAudioBridgeSeekStart(120_000);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.deepEqual(
+      calls.map((c) => [c.path, c.body.targetMs]),
+      [
+        ["/session/seek-start", 45_000],
+        ["/session/seek-start", 90_000],
+        ["/session/seek-start", 120_000]
+      ],
+      "paused, chained, and buffered seeks must all pre-seek via /session/seek-start"
+    );
+
+    // reloadingAvPlay=true skips seek-start
+    calls.length = 0;
+    PlayerController.vetroAudioBridgeState.reloadingAvPlay = true;
+    PlayerController.notifyVetroAudioBridgeSeekStart(150_000);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(calls.length, 0, "reloadingAvPlay must skip /session/seek-start");
+
+    // 2. Session-expired 404 ('No matching session' / 'No active daemon session') does NOT cache unsupported and does NOT fall back to /session/pause
+    calls.length = 0;
+    seekStartMode = "no-matching-session";
+    const rExpired1 = await seekStartVetroAudioSession("sess-expired", 50_000, {
+      fallbackToPause: true,
+      preferredBaseUrl: "http://127.0.0.1:8103"
+    });
+    assert.equal(rExpired1.status, 404);
+    assert.equal(
+      calls.filter((c) => c.path === "/session/pause").length,
+      0,
+      "No matching session must NOT fall back to /session/pause"
+    );
+
+    seekStartMode = "no-active-daemon";
+    const rExpired2 = await seekStartVetroAudioSession("sess-expired", 60_000, {
+      fallbackToPause: true,
+      preferredBaseUrl: "http://127.0.0.1:8103"
+    });
+    assert.equal(rExpired2.status, 404);
+    assert.equal(
+      calls.filter((c) => c.path === "/session/seek-start").length,
+      2,
+      "session-expired 404 must NOT cache seekStartUnsupported"
+    );
+    assert.equal(calls.filter((c) => c.path === "/session/pause").length, 0);
+
+    // 3. Legacy bridge 404 ('Not found'):
+    //    - Paused seek (fallbackToPause=false) caches seekStartUnsupported for that baseUrl WITHOUT falling back to /session/pause
+    //    - Subsequent paused seek skips /session/seek-start completely
+    //    - Playing seek (fallbackToPause=true) skips /session/seek-start and goes straight to /session/pause
+    //    - A different baseUrl still tries /session/seek-start
+    calls.length = 0;
+    seekStartMode = "legacy-404";
+    PlayerController.vetroAudioBridgeState = makeState("http://127.0.0.1:8103", {
+      paused: true,
+      playDispatched: false
+    });
+    PlayerController.notifyVetroAudioBridgeSeekStart(70_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["/session/seek-start"],
+      "paused legacy 404 caches unsupported without falling back to /session/pause"
+    );
+
+    // Subsequent paused seek on cached unsupported baseUrl -> zero network calls
+    calls.length = 0;
+    PlayerController.notifyVetroAudioBridgeSeekStart(80_000);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      calls.length,
+      0,
+      "cached seekStartUnsupported + daemonAlreadyPausedBeforeStart must skip network call"
+    );
+
+    // Playing seek on same cached unsupported baseUrl -> directly calls /session/pause without retrying /session/seek-start
+    calls.length = 0;
+    avplayState = "PLAYING";
+    PlayerController.isPlaying = true;
+    PlayerController.vetroAudioBridgeState = makeState("http://127.0.0.1:8103", {
+      paused: false,
+      playDispatched: true
+    });
+    PlayerController.notifyVetroAudioBridgeSeekStart(85_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(
+      calls.map((c) => [c.path, c.body.positionMs]),
+      [["/session/pause", 85_000]],
+      "playing seek on cached legacy baseUrl goes directly to /session/pause"
+    );
+
+    // Chained seek right after playing seek on cached legacy baseUrl -> skipped (no duplicate /session/pause)
+    calls.length = 0;
+    PlayerController.notifyVetroAudioBridgeSeekStart(95_000);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      calls.length,
+      0,
+      "chained seek on cached legacy baseUrl skips duplicate /session/pause"
+    );
+
+    // Different baseUrl is NOT poisoned by 127.0.0.1 cache -> tries /session/seek-start and falls back on 404 when playing
+    calls.length = 0;
+    PlayerController.vetroAudioBridgeState = makeState("http://198.51.100.42:8103", {
+      paused: false,
+      playDispatched: true
+    });
+    PlayerController.notifyVetroAudioBridgeSeekStart(105_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(
+      calls.map((c) => [c.baseUrl, c.path]),
+      [
+        ["http://198.51.100.42:8103", "/session/seek-start"],
+        ["http://198.51.100.42:8103", "/session/pause"]
+      ],
+      "seekStartUnsupported cache is scoped per baseUrl and falls back to /session/pause when playing"
+    );
+  } finally {
+    resetAll();
+    globalThis.fetch = originalFetch;
+    PlayerController.getAvPlayState = originalGetAvPlayState;
+    PlayerController.isPlaying = originalIsPlaying;
+  }
+});
+
+test("scheduleSyncLoop uses 500 ms interval immediately when playDispatched is true even before controller.isPlaying settles", async () => {
+  resetAll();
+  const originalFetch = globalThis.fetch;
+  const originalIsPlaying = PlayerController.isPlaying;
+  const originalGetAvPlayState = PlayerController.getAvPlayState;
+  const syncTimestamps = [];
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/session/play") || u.endsWith("/session/sync")) {
+      if (u.endsWith("/session/sync")) {
+        syncTimestamps.push(Date.now());
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, sessionId: "sess-sync-fast" })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  try {
+    PlayerController.isPlaying = false;
+    PlayerController.startupAudioGateActive = false;
+    PlayerController.getAvPlayState = () => "PLAYING";
+    PlayerController.vetroAudioBridgeState = {
+      sessionId: "sess-sync-fast",
+      active: true,
+      cancelled: false,
+      fallingBack: false,
+      preparing: false,
+      reloadingAvPlay: false,
+      paused: false,
+      seekPaused: false,
+      playDispatched: false,
+      buffering: false,
+      bufferingReported: false,
+      baseUrl: "http://127.0.0.1:8103",
+      lastPositionMs: 10_000,
+      controlInFlight: 0,
+      controlChain: Promise.resolve(),
+      syncTimer: null
+    };
+
+    PlayerController.notifyVetroAudioBridgePlay(10_000);
+    await new Promise((r) => setTimeout(r, 700));
+    assert.ok(
+      syncTimestamps.length >= 1,
+      `expected 500 ms playing sync tick after playDispatched even with controller.isPlaying=false; got ${syncTimestamps.length}`
+    );
+  } finally {
+    resetAll();
+    globalThis.fetch = originalFetch;
+    PlayerController.isPlaying = originalIsPlaying;
+    PlayerController.getAvPlayState = originalGetAvPlayState;
   }
 });
