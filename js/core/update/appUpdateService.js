@@ -55,23 +55,39 @@ function releaseTag(release) {
   return String(release?.tag_name || release?.name || "").trim();
 }
 
-// The release's webOS package, only when GitHub lists a checksum for it.
-export function parseWebosPackage(release, tag) {
+function isTrustedGithubAssetUrl(url) {
+  const escapedForkRepo = FORK_RELEASE_REPO.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^https://github\\.com/(?:NuvioMedia|${escapedForkRepo})/`, "i").test(
+    String(url || "")
+  );
+}
+
+function parseReleasePackageAsset(release, tag, buildFileName) {
   const rawTag = String(tag || "").trim();
-  const names = new Set([`NuvioTV-webOS-${normalizeAppVersion(tag)}.ipk`]);
+  const names = new Set([buildFileName(normalizeAppVersion(tag))]);
   // Release tags are usually bare (1.5.4), but accept a v-prefixed tag too:
   // the release workflow names the asset from the tag as published.
   if (rawTag) {
-    names.add(`NuvioTV-webOS-${rawTag}.ipk`);
+    names.add(buildFileName(rawTag));
   }
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const asset = assets.find((item) => names.has(item?.name));
   const url = String(asset?.browser_download_url || "");
   const digest = String(asset?.digest || "").match(/^sha256:([0-9a-f]{64})$/i);
-  if (!digest || !/^https:\/\/github\.com\/NuvioMedia\//i.test(url)) {
+  if (!digest || !isTrustedGithubAssetUrl(url)) {
     return null;
   }
   return { url, sha256: digest[1].toLowerCase() };
+}
+
+// The release's webOS package, only when GitHub lists a checksum for it.
+export function parseWebosPackage(release, tag) {
+  return parseReleasePackageAsset(release, tag, (version) => `NuvioTV-webOS-${version}.ipk`);
+}
+
+// The release's Tizen package, only when GitHub lists a checksum for it.
+export function parseTizenPackage(release, tag) {
+  return parseReleasePackageAsset(release, tag, (version) => `NuvioTV-Tizen-${version}.wgt`);
 }
 
 export function parseLatestRelease(release) {
@@ -89,7 +105,8 @@ export function parseLatestRelease(release) {
     title: String(release.name || tag).trim() || tag,
     notes: String(release.body || "").trim(),
     releaseUrl: String(release.html_url || "").trim() || null,
-    webosPackage: parseWebosPackage(release, tag)
+    webosPackage: parseWebosPackage(release, tag),
+    tizenPackage: parseTizenPackage(release, tag)
   };
 }
 

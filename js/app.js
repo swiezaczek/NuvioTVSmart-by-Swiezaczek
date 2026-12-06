@@ -124,11 +124,15 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
 ]);
 let hasSelectedProfileThisSession = false;
 let appShellRendered = false;
-let updateCheckStarted = false;
+let updateCheckInFlight = false;
+let updatePollingStarted = false;
+let lastUpdateCheckAtMs = 0;
+let activeUpdateDialog = null;
 
 const APP_VERSION = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
 const UPDATE_DISMISSED_TAG_KEY = "app_update_dismissed_tag";
 const UPDATE_ROUTE_WAIT_TIMEOUT_MS = 60_000;
+const APP_UPDATE_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 // Settings icons are Material Icons ligatures from Google Fonts. The font only
 // downloads on first use, so the first Settings open painted "grid_view",
@@ -184,11 +188,18 @@ async function waitForInitialRoute(timeoutMs = UPDATE_ROUTE_WAIT_TIMEOUT_MS) {
   return Boolean(Router.getCurrent());
 }
 
-async function checkForAppUpdateOnStartup() {
-  if (updateCheckStarted) {
+async function checkForAppUpdate() {
+  if (updateCheckInFlight || activeUpdateDialog) {
     return;
   }
-  updateCheckStarted = true;
+  if (document?.hidden || document?.visibilityState === "hidden") {
+    return;
+  }
+  const currentRoute = Router.getCurrent();
+  if (currentRoute === "player") {
+    return;
+  }
+  updateCheckInFlight = true;
 
   try {
     // Tizen can spend longer restoring the authenticated route because the
@@ -198,20 +209,48 @@ async function checkForAppUpdateOnStartup() {
       return;
     }
 
+    lastUpdateCheckAtMs = Date.now();
     const update = await getLatestAppUpdateWithRetry({ currentVersion: APP_VERSION });
-    if (!update) {
+    if (!update || Router.getCurrent() === "player" || activeUpdateDialog) {
       return;
     }
     const dismissedTag = LocalStore.get(UPDATE_DISMISSED_TAG_KEY, null);
     if (!shouldShowUpdate({ isRemoteNewer: true, dismissedTag, updateTag: update.tag })) {
       return;
     }
-    showAppUpdatePrompt(update, {
-      onClose: () => LocalStore.set(UPDATE_DISMISSED_TAG_KEY, update.tag)
+    activeUpdateDialog = showAppUpdatePrompt(update, {
+      onClose: () => {
+        activeUpdateDialog = null;
+        LocalStore.set(UPDATE_DISMISSED_TAG_KEY, update.tag);
+      }
     });
   } catch (error) {
     console.warn("App update check failed", error);
+  } finally {
+    updateCheckInFlight = false;
   }
+}
+
+function startAppUpdateLifecycle() {
+  void checkForAppUpdate();
+  if (updatePollingStarted) {
+    return;
+  }
+  updatePollingStarted = true;
+  setInterval(() => {
+    void checkForAppUpdate();
+  }, APP_UPDATE_RECHECK_INTERVAL_MS);
+  const checkIfDue = () => {
+    if (
+      !document?.hidden &&
+      document?.visibilityState !== "hidden" &&
+      Date.now() - lastUpdateCheckAtMs >= APP_UPDATE_RECHECK_INTERVAL_MS
+    ) {
+      void checkForAppUpdate();
+    }
+  };
+  document.addEventListener("visibilitychange", checkIfDue);
+  document.addEventListener("webkitvisibilitychange", checkIfDue);
 }
 
 function isSignedOutRouteAllowed() {
@@ -1041,7 +1080,7 @@ async function bootstrapApp() {
   }
   scheduleAfterFirstHomePaint(
     () => {
-      void checkForAppUpdateOnStartup();
+      startAppUpdateLifecycle();
     },
     { delayMs: 1200, idleTimeoutMs: 2500 }
   );

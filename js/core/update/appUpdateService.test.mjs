@@ -6,7 +6,9 @@ import {
   getLatestAppUpdateWithRetry,
   isRemoteAppVersionNewer,
   parseAppVersionParts,
-  parseLatestRelease
+  parseLatestRelease,
+  parseTizenPackage,
+  parseWebosPackage
 } from "./appUpdateService.js";
 import {
   FORK_RELEASE_CHANNEL,
@@ -139,4 +141,66 @@ test("getLatestAppUpdateWithRetry retries transient 5xx failures and does not re
     (error) => error?.status === 404
   );
   assert.equal(notFoundCalls, 1);
+});
+
+test("parseTizenPackage and parseWebosPackage validate fork release assets and checksums", () => {
+  const hash = "cd".repeat(32);
+  const release = {
+    tag_name: "1.5.4-samsung-vetro.3",
+    draft: false,
+    prerelease: false,
+    assets: [
+      {
+        name: "NuvioTV-Tizen-1.5.4-samsung-vetro.3.wgt",
+        browser_download_url:
+          "https://github.com/swiezaczek/NuvioTVSmart-by-Swiezaczek/releases/download/1.5.4-samsung-vetro.3/NuvioTV-Tizen-1.5.4-samsung-vetro.3.wgt",
+        digest: `sha256:${hash}`
+      },
+      {
+        name: "NuvioTV-webOS-1.5.4-samsung-vetro.3.ipk",
+        browser_download_url:
+          "https://github.com/swiezaczek/NuvioTVSmart-by-Swiezaczek/releases/download/1.5.4-samsung-vetro.3/NuvioTV-webOS-1.5.4-samsung-vetro.3.ipk",
+        digest: `sha256:${hash}`
+      }
+    ]
+  };
+  const parsed = parseLatestRelease(release);
+  assert.deepEqual(parsed?.tizenPackage, {
+    url: release.assets[0].browser_download_url,
+    sha256: hash
+  });
+  assert.deepEqual(parsed?.webosPackage, {
+    url: release.assets[1].browser_download_url,
+    sha256: hash
+  });
+  assert.equal(
+    parseTizenPackage(
+      {
+        assets: [
+          {
+            name: "NuvioTV-Tizen-1.5.4-samsung-vetro.3.wgt",
+            browser_download_url: "https://untrusted.example.com/app.wgt",
+            digest: `sha256:${hash}`
+          }
+        ]
+      },
+      "1.5.4-samsung-vetro.3"
+    ),
+    null
+  );
+  assert.equal(
+    parseWebosPackage(
+      {
+        assets: [
+          {
+            name: "NuvioTV-webOS-1.5.4-samsung-vetro.3.ipk",
+            browser_download_url: release.assets[1].browser_download_url,
+            digest: "sha256:short"
+          }
+        ]
+      },
+      "1.5.4-samsung-vetro.3"
+    ),
+    null
+  );
 });

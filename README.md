@@ -30,6 +30,10 @@
 >
 > - **Native system-wide lossless audio on Samsung Tizen (`v1.0.0+`)**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly at the TV system layer (`muse-server` + `mmpcmsink` + live DSP) — **zero port `8103` and zero Nuvio configuration needed**.
 > - **Legacy port `8103` opt-in for `v0.2.x`**: the **Nuvio Settings → Playback → Audio (`Lossless Audio Bridge (Vetro — Legacy)`)** toggle (disabled by default) and `Vetro Lossless (Legacy)` picker badges are kept only as an opt-in fallback for older `v0.2.x` (`DEC1` `:8103`) installations, with transparent fallback to WASM→AC-3 or native AVPlay whenever disabled or unavailable.
+>
+> Paired with the **[vetro-nuvio-updater](https://github.com/swiezaczek/vetro-nuvio-updater/releases/latest)** Vetro Shard (local port `8104`):
+>
+> - **Automatic background & 1-click in-app TV updates**: polls `swiezaczek/NuvioTVSmart-by-Swiezaczek` GitHub Releases, verifies `NuvioTV-Tizen-*.wgt` SHA-256 digests, and applies updates in place on your TV without a PC or re-signing certificate (automatically when Nuvio is idle, or via the **`Install`** button inside Nuvio's Update dialog) with atomic backup and rollback.
 
 <div align="center">
 

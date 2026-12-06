@@ -1,6 +1,11 @@
 import { I18n } from "../../i18n/index.js";
 import { resolveHomebrewInstaller } from "../../core/update/homebrewUpdateInstaller.js";
+import { resolveVetroUpdateInstaller } from "../../core/update/vetroUpdateInstaller.js";
 import { NuvioDialog } from "./nuvioDialog.js";
+
+async function resolveDefaultAppUpdateInstaller(update) {
+  return (await resolveHomebrewInstaller(update)) || (await resolveVetroUpdateInstaller(update));
+}
 
 let installInProgress = false;
 
@@ -64,7 +69,11 @@ export function buildReleaseNotesContent(notes, documentRef = globalThis.documen
 
 export function showAppUpdatePrompt(
   update,
-  { documentRef = globalThis.document, onClose, resolveInstaller = resolveHomebrewInstaller } = {}
+  {
+    documentRef = globalThis.document,
+    onClose,
+    resolveInstaller = resolveDefaultAppUpdateInstaller
+  } = {}
 ) {
   if (!update || !documentRef?.body) {
     return null;
@@ -128,11 +137,17 @@ export function showAppUpdatePrompt(
       });
       close();
     } catch (failure) {
-      console.warn("Homebrew Channel update failed", failure);
-      error.textContent = t(
-        "update_homebrew_failed",
-        "The update could not be installed. Try again, or use Nuvio TV Installer."
-      );
+      console.warn("App update install failed", failure);
+      const isVetro = installer?.kind === "vetro";
+      error.textContent = isVetro
+        ? t(
+            "update_vetro_failed",
+            "The update could not be installed. Try again, or use Nuvio TV Installer."
+          )
+        : t(
+            "update_homebrew_failed",
+            "The update could not be installed. Try again, or use Nuvio TV Installer."
+          );
       content.appendChild(error);
       setLabel(t("action_retry", "Retry"));
     } finally {
@@ -142,7 +157,10 @@ export function showAppUpdatePrompt(
 
   dialog = new NuvioDialog({
     title: t("update_title", "App Update"),
-    subtitle: t("update_installer_required", "Use Nuvio TV Installer to update the app on your TV."),
+    subtitle: t(
+      "update_installer_required",
+      "Use Nuvio TV Installer to update the app on your TV."
+    ),
     widthVw: 52.1,
     panelClassName: "app-update-dialog",
     actionsClassName: "app-update-actions",
@@ -174,11 +192,17 @@ export function showAppUpdatePrompt(
           return;
         }
         installer = resolved;
+        const isVetro = resolved?.kind === "vetro";
         dialog?.setSubtitle(
-          t(
-            "update_homebrew_available",
-            "Install this update through Homebrew Channel. The app closes when it is done."
-          )
+          isVetro
+            ? t(
+                "update_vetro_available",
+                "Install this update through Vetro. The app closes and restarts when it is done."
+              )
+            : t(
+                "update_homebrew_available",
+                "Install this update through Homebrew Channel. The app closes when it is done."
+              )
         );
         dialog?.setButtons(
           [

@@ -900,6 +900,8 @@
     <string name="layout_selection_continue">Kontynuuj</string>
     <string name="update_title">Aktualizacja aplikacji</string>
     <string name="update_installer_required">Użyj Nuvio TV Installer, aby zaktualizować aplikację na telewizorze.</string>
+    <string name="update_vetro_available">Zainstaluj tę aktualizację przez Vetro. Aplikacja zamknie się i uruchomi ponownie po zakończeniu.</string>
+    <string name="update_vetro_failed">Nie udało się zainstalować aktualizacji. Spróbuj ponownie lub użyj Nuvio TV Installer.</string>
     <string name="update_release_notes">Informacje o wydaniu</string>
     <string name="update_release_notes_unavailable">Opis wydania jest niedostępny.</string>
     <string name="update_downloading">Pobieranie aktualizacji</string>
