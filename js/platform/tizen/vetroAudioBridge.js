@@ -58,12 +58,12 @@ function isTizenRuntime() {
 
 export function isVetroLosslessAudioEnabled() {
   if (typeof globalThis.localStorage?.getItem !== "function") {
-    return true;
+    return false;
   }
   try {
-    return PlayerSettingsStore.get()?.vetroLosslessAudioEnabled !== false;
+    return PlayerSettingsStore.get()?.vetroLosslessAudioEnabled === true;
   } catch (_) {
-    return true;
+    return false;
   }
 }
 

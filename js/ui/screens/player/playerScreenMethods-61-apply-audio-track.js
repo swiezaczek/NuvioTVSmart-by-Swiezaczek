@@ -375,7 +375,9 @@ export function createPlayerScreenMethods61() {
                       ? t("player_audio_tizen_dash_unsupported", {}, "Changing DASH audio tracks is not supported on this TV.")
                       : t("player.audio.unsupportedCodec", {}, "Codec not supported by this device");
                   const label = disabled ? `${entry.label || ""} · ${t("player.audio.unsupported", {}, "Unsupported")}` : entry.label || "";
-                  const vetroLosslessBadge = entry.vetroLosslessBridge ? t("player.audio.vetroLosslessBadge", {}, "Vetro Lossless") : "";
+                  const vetroLosslessBadge = entry.vetroLosslessBridge
+                    ? t("player.audio.vetroLosslessBadge", {}, "Vetro Lossless (Legacy)")
+                    : "";
                   const metadataText =
                     disabled || conversionFailed
                       ? [entry.metadata || entry.secondary, unsupportedText].filter(Boolean).join(" · ")

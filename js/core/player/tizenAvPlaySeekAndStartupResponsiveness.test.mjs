@@ -13,6 +13,7 @@ if (typeof globalThis.localStorage === "undefined") {
 
 const { Environment } = await import("../../platform/environment.js");
 const { Platform } = await import("../../platform/index.js");
+const { PlayerSettingsStore } = await import("../../data/local/playerSettingsStore.js");
 const { PlayerController } = await import("./playerController.js");
 const { __resetVetroAudioBridgeForTests } =
   await import("../../platform/tizen/vetroAudioBridge.js");
@@ -490,8 +491,10 @@ test("vetroAudioBridge serializes overlapping immediate buffering recovery syncs
   const origIsPlaying = PlayerController.isPlaying;
   const origAvPlayReady = PlayerController.avplayReady;
   const origBufferingStartedAt = PlayerController.avplayBufferingStartedAt;
+  const origVetroLosslessEnabled = PlayerSettingsStore.get().vetroLosslessAudioEnabled;
 
   try {
+    PlayerSettingsStore.set({ vetroLosslessAudioEnabled: true }, { silentSync: true });
     Platform.isTizen = () => true;
     globalThis.__NUVIO_PLATFORM__ = "tizen";
     PlayerController.video = {};
@@ -586,6 +589,10 @@ test("vetroAudioBridge serializes overlapping immediate buffering recovery syncs
     PlayerController.isPlaying = origIsPlaying;
     PlayerController.avplayReady = origAvPlayReady;
     PlayerController.avplayBufferingStartedAt = origBufferingStartedAt;
+    PlayerSettingsStore.set(
+      { vetroLosslessAudioEnabled: origVetroLosslessEnabled },
+      { silentSync: true }
+    );
   }
 });
 
@@ -750,8 +757,10 @@ test("vetroAudioBridge flushes immediate buffering recovery sync after controlIn
   const origIsPlaying = PlayerController.isPlaying;
   const origAvPlayReady = PlayerController.avplayReady;
   const origBufferingStartedAt = PlayerController.avplayBufferingStartedAt;
+  const origVetroLosslessEnabled = PlayerSettingsStore.get().vetroLosslessAudioEnabled;
 
   try {
+    PlayerSettingsStore.set({ vetroLosslessAudioEnabled: true }, { silentSync: true });
     Platform.isTizen = () => true;
     globalThis.__NUVIO_PLATFORM__ = "tizen";
     PlayerController.video = {};
@@ -861,6 +870,10 @@ test("vetroAudioBridge flushes immediate buffering recovery sync after controlIn
     PlayerController.isPlaying = origIsPlaying;
     PlayerController.avplayReady = origAvPlayReady;
     PlayerController.avplayBufferingStartedAt = origBufferingStartedAt;
+    PlayerSettingsStore.set(
+      { vetroLosslessAudioEnabled: origVetroLosslessEnabled },
+      { silentSync: true }
+    );
   }
 });
 

@@ -26,12 +26,10 @@
 > - **Tizen 9+ self-only LAN discovery & security**: automatically discovers the TV's LAN IP via `webapis.network.getIp()` when Tizen 9 WRT blocks `127.0.0.1`, while the Shard rejects external LAN devices with HTTP `403` and runs with zero root permissions (`permissions: []`).
 > - **Instant live controls**: toggle in **Nuvio Settings → Playback → Audio (`Direct Ad-Free Trailers (Vetro)`)** or **Vetro Dashboard (`Trailers` tab)**, with seamless fallback to standard YouTube playback whenever turned off.
 >
-> Paired with the **[vetro-audio-bridge](https://github.com/swiezaczek/vetro-audio-bridge/releases/latest)** Vetro Shard (`v0.1.0`, local port `8103`):
+> Paired with the **[vetro-audio-bridge](https://github.com/swiezaczek/vetro-audio-bridge/releases/latest)** Vetro Shard (`v1.0.0+`):
 >
-> - **Bit-exact lossless audio on Samsung Tizen**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly to 48 kHz 24-bit multi-channel PCM via sanctioned system decoders and `DEC1` without downgrading to lossy AC-3.
-> - **Zero-reload lossless startup & seamless track switching**: detects lossless startup tracks before `AVPlay.prepareAsync()` and disables AVPlay audio up front (`disableAudioStream()`), switches `Lossless ↔ Lossless` tracks in-place without reloading video, and cleanly transitions `Native ↔ Lossless` at the current timestamp.
-> - **Continuous A/V sync, audio boost & ALSA safety**: feeds AVPlay's playback clock and Nuvio's `audioAmplificationDb` (`0 dB` bit-exact or soft-limited boost) to the bridge, locks playback speed to `1.0x` while active, and restores TV ALSA routing on pause/stop/error/exit.
-> - **Live settings & transparent fallback**: toggle in **Nuvio Settings → Playback → Audio (`Lossless Audio Bridge (Vetro)`)** and see `Vetro Lossless` badges in the player's Audio picker; falls back transparently to WASM→AC-3 or native AVPlay whenever the Shard is disabled, unavailable, or unsupported.
+> - **Native system-wide lossless audio on Samsung Tizen (`v1.0.0+`)**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly at the TV system layer (`muse-server` + `mmpcmsink` + live DSP) — **zero port `8103` and zero Nuvio configuration needed**.
+> - **Legacy port `8103` opt-in for `v0.2.x`**: the **Nuvio Settings → Playback → Audio (`Lossless Audio Bridge (Vetro — Legacy)`)** toggle (disabled by default) and `Vetro Lossless (Legacy)` picker badges are kept only as an opt-in fallback for older `v0.2.x` (`DEC1` `:8103`) installations, with transparent fallback to WASM→AC-3 or native AVPlay whenever disabled or unavailable.
 
 <div align="center">
 

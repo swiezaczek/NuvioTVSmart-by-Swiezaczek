@@ -17,13 +17,13 @@ export function renderPlaybackAudioBody(model) {
             })}
             ${this.renderToggleRow({
               focusKey: "playback:vetroLosslessAudio",
-              title: t("settings.playback.vetroLosslessAudio.title", {}, "Lossless Audio Bridge (Vetro)"),
+              title: t("settings.playback.vetroLosslessAudio.title", {}, "Lossless Audio Bridge (Vetro — Legacy)"),
               subtitle: t(
                 "settings.playback.vetroLosslessAudio.subtitle",
                 {},
-                "Decode DTS, DTS-HD MA, TrueHD, and hi-res PCM/FLAC via local Vetro bridge (local port 8103)"
+                "Legacy port 8103 DEC1 bridge for v0.2.x. Not needed with Audio Bridge v1.0.0+ (native system-wide playback)."
               ),
-              checked: model.player.vetroLosslessAudioEnabled !== false
+              checked: model.player.vetroLosslessAudioEnabled === true
             })}
             ${this.renderActionRow({
               focusKey: "playback:audioLanguage",

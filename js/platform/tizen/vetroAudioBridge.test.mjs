@@ -771,9 +771,11 @@ test("enforces 1.0x playback rate, propagates audioAmplificationDb, pause/resume
 
 test("Settings toggle playback:vetroLosslessAudio and Audio picker Vetro Lossless badge work end-to-end", async () => {
   resetAll();
+  storage.clear();
   const originalFetch = globalThis.fetch;
   try {
-    // 1. Settings markup & action toggle
+    // 1. Settings markup & action toggle (defaults to opt-in false)
+    assert.equal(PlayerSettingsStore.get().vetroLosslessAudioEnabled, false);
     const rows = [];
     const markupCtx = {
       renderToggleRow: (opts) => {
@@ -788,7 +790,12 @@ test("Settings toggle playback:vetroLosslessAudio and Audio picker Vetro Lossles
       losslessRow,
       "Settings -> Playback -> Audio renders playback:vetroLosslessAudio toggle"
     );
-    assert.equal(losslessRow.checked, true, "default enabled on Tizen");
+    assert.ok(losslessRow.title.includes("Legacy"), "Settings toggle title shows Legacy info");
+    assert.ok(
+      losslessRow.subtitle.includes("Legacy"),
+      "Settings toggle subtitle shows Legacy info"
+    );
+    assert.equal(losslessRow.checked, false, "legacy :8103 toggle defaults to opt-in disabled");
 
     const settingsCtx = {
       actionMap: new Map(),
@@ -800,6 +807,8 @@ test("Settings toggle playback:vetroLosslessAudio and Audio picker Vetro Lossles
     registerPlaybackActionsPart01.call(settingsCtx, { player: PlayerSettingsStore.get() });
     const toggleAction = settingsCtx.actionMap.get("playback:vetroLosslessAudio");
     assert.equal(typeof toggleAction, "function");
+    toggleAction();
+    assert.equal(PlayerSettingsStore.get().vetroLosslessAudioEnabled, true);
     toggleAction();
     assert.equal(PlayerSettingsStore.get().vetroLosslessAudioEnabled, false);
     toggleAction();
@@ -900,7 +909,10 @@ test("Settings toggle playback:vetroLosslessAudio and Audio picker Vetro Lossles
 
     screen.renderAudioDialog();
     const html = screen.uiRefs.audioDialog.innerHTML;
-    assert.ok(html.includes("Vetro Lossless"), "Audio dialog displays Vetro Lossless badge");
+    assert.ok(
+      html.includes("Vetro Lossless (Legacy)"),
+      "Audio dialog displays Vetro Lossless (Legacy) badge"
+    );
     assert.equal(
       (html.match(/data-vetro-lossless="true"/g) || []).length,
       2,

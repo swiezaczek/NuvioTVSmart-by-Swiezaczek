@@ -102,7 +102,7 @@ export function registerPlaybackActionsPart01(model) {
     }
   });
   this.actionMap.set("playback:vetroLosslessAudio", () => {
-    const nextEnabled = PlayerSettingsStore.get().vetroLosslessAudioEnabled === false;
+    const nextEnabled = !PlayerSettingsStore.get().vetroLosslessAudioEnabled;
     PlayerSettingsStore.set({ vetroLosslessAudioEnabled: nextEnabled });
     resetVetroAudioBridgeCircuitBreaker?.();
   });
