@@ -168,11 +168,11 @@ export function withTizenConvertibleAudioEntries(screen, avplayEntries) {
   const avplayTracks = PlayerController.getAvPlayAudioTracks?.() || [];
   const avplayCodecFamilies = new Set(
     avplayTracks
-      .map((track) => getAudioCodecFamily(getAuthoritativeAudioCodecValue(track)))
+      .map((track) => getAudioCodecFamily(getWebOsAudioTrackCompatibilityText(track)))
       .filter(Boolean)
   );
   const isNativelyExposedByAvPlay = (track) => {
-    const family = getAudioCodecFamily(getAuthoritativeAudioCodecValue(track));
+    const family = getAudioCodecFamily(getWebOsAudioTrackCompatibilityText(track));
     return Boolean(family && avplayCodecFamilies.has(family));
   };
   const canConvertTrack = (track) =>

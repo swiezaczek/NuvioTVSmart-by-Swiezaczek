@@ -18,6 +18,8 @@ const { canUseTizenDtsAudioConversion, isTizenDtsAudioConversionEnabled } =
   await import("../../../platform/tizen/tizenDtsAudioTranscoder.js");
 const { createPlayerScreenMethods40 } =
   await import("./playerScreenMethods-40-wait-for-initial-embedded-track-bootstrap.js");
+const { createPlayerScreenMethods59 } =
+  await import("./playerScreenMethods-59-handle-subtitle-dialog-key.js");
 const { createPlayerScreenMethods60 } =
   await import("./playerScreenMethods-60-get-audio-entries.js");
 const { withTizenConvertibleAudioEntries, findTizenAvPlayAudioTrackIndex } =
@@ -26,6 +28,8 @@ const { renderPlaybackAudioBody } =
   await import("../settings/settingsScreenPlaybackMarkup-02-audio.js");
 const { registerPlaybackActionsPart01 } =
   await import("../settings/settingsScreenPlaybackActions-01.js");
+
+const origGetAvPlayAudioTracks = PlayerController.getAvPlayAudioTracks;
 
 function resetState() {
   stored.clear();
@@ -36,6 +40,7 @@ function resetState() {
     },
     { silentSync: true }
   );
+  PlayerController.getAvPlayAudioTracks = origGetAvPlayAudioTracks;
   PlayerController.tizenDtsAudioState = null;
   PlayerController.tizenDtsAudioFailures = new Set();
   PlayerController.vetroAudioBridgeState = null;
@@ -53,6 +58,7 @@ test("formatAudioCodecName recognizes Layer-0A TrueHD/MLP/DTS-HD/DCA codec token
   assert.equal(formatAudioCodecName("True-HD Atmos"), "TrueHD Atmos");
   assert.equal(formatAudioCodecName("A_MLP"), "TrueHD");
   assert.equal(formatAudioCodecName("mlp"), "TrueHD");
+  assert.equal(formatAudioCodecName("TRHD"), "TrueHD");
   assert.equal(formatAudioCodecName("DTSHD"), "DTS-HD");
   assert.equal(formatAudioCodecName("DTS_HD"), "DTS-HD");
   assert.equal(formatAudioCodecName("audio/x-dca"), "DTS");
@@ -132,15 +138,15 @@ test("Layer-0A AVPlay unlocked TrueHD and DTS-HD tracks match Matroska tracks by
   );
 });
 
-test("when AVPlay already exposes a TrueHD track natively, extra unmatched TrueHD tracks (e.g. >32-track cap) do not offer WASM conversion", () => {
+test("when AVPlay already exposes a TrueHD track natively, extra unmatched and label-only TrueHD tracks do not offer WASM conversion", () => {
   resetState();
   const embeddedAudioTracks = [
     { embeddedTrackIndex: 0, label: "Main TrueHD", language: "eng", codec: "A_TRUEHD" },
-    { embeddedTrackIndex: 1, label: "Bonus TrueHD", language: "eng", codec: "A_TRUEHD" },
+    { embeddedTrackIndex: 1, label: "Bonus TrueHD Atmos", language: "eng", codec: "" },
     { embeddedTrackIndex: 2, label: "Commentary", language: "eng", codec: "A_AC3" }
   ];
   const avplayTracks = [
-    { avplayTrackIndex: 1, codec: "TRUEHD", channels: "8", language: "eng" },
+    { avplayTrackIndex: 1, codec: "audio/x-true-hd", channels: "8", language: "eng" },
     { avplayTrackIndex: 2, codec: "ac3", channels: "2", language: "eng" }
   ];
   const avplayEntries = avplayTracks.map((track, idx) => ({
@@ -161,6 +167,47 @@ test("when AVPlay already exposes a TrueHD track natively, extra unmatched TrueH
     entries.some((entry) => entry.canTryAudioConversion === true),
     false
   );
+});
+
+test("syncAvPlayTrackInfo extracts lowercase fourcc and audio_codec keys for Layer-0A tracks", () => {
+  resetState();
+  const origIsUsingAvPlay = PlayerController.isUsingAvPlay;
+  const origGetAvPlay = PlayerController.getAvPlay;
+  const origGetAvPlayState = PlayerController.getAvPlayState;
+  try {
+    PlayerController.isUsingAvPlay = () => true;
+    PlayerController.getAvPlayState = () => "READY";
+    PlayerController.avplayTotalTracksSignature = "";
+    PlayerController.avplayAudioTracks = [];
+    PlayerController.avplayCachedAudioTracks = [];
+    PlayerController.getAvPlay = () => ({
+      getTotalTrackInfo: () => [
+        {
+          type: "AUDIO",
+          index: 1,
+          extra_info: JSON.stringify({ language: "eng", fourcc: "TRHD" })
+        },
+        {
+          type: "AUDIO",
+          index: 2,
+          extra_info: JSON.stringify({ language: "deu", audio_codec: "audio/x-dts" })
+        }
+      ],
+      getCurrentStreamInfo: () => []
+    });
+    PlayerController.syncAvPlayTrackInfo({ force: true });
+    const tracks = PlayerController.getAvPlayAudioTracks();
+    assert.equal(tracks.length, 2);
+    assert.equal(formatAudioCodecName(tracks[0].codec), "TrueHD");
+    assert.equal(formatAudioCodecName(tracks[1].codec), "DTS");
+  } finally {
+    PlayerController.isUsingAvPlay = origIsUsingAvPlay;
+    PlayerController.getAvPlay = origGetAvPlay;
+    PlayerController.getAvPlayState = origGetAvPlayState;
+    PlayerController.avplayTotalTracksSignature = "";
+    PlayerController.avplayAudioTracks = [];
+    PlayerController.avplayCachedAudioTracks = [];
+  }
 });
 
 test("when AVPlay exposes all container tracks with empty codec fields, WASM conversion is not offered", () => {
@@ -189,21 +236,35 @@ test("when AVPlay exposes all container tracks with empty codec fields, WASM con
   assert.equal(entries, avplayEntries);
 });
 
-test("getAudioEntries waits for AVPlay prepareAsync before falling back to Tizen WASM entries on empty avplayAudioTracks", () => {
+test("getAudioEntries waits for AVPlay prepareAsync and never falls through to HTML5 embedded tracks on Tizen AVPlay", () => {
   resetState();
-  const methods60 = createPlayerScreenMethods60();
   const screen = {
     trackDialogCache: {},
     embeddedAudioTracks: [
-      { embeddedTrackIndex: 0, label: "TrueHD 7.1", language: "eng", codec: "A_TRUEHD" }
+      {
+        embeddedTrackIndex: 0,
+        nativeTrackIndex: 0,
+        label: "TrueHD 7.1",
+        language: "eng",
+        codec: "A_TRUEHD"
+      },
+      {
+        embeddedTrackIndex: 1,
+        nativeTrackIndex: 1,
+        label: "Polish AC-3",
+        language: "pol",
+        codec: "A_AC3"
+      }
     ],
     manifestAudioTracks: [],
     activePlaybackUrl: "http://source/movie.mkv",
+    selectedEmbeddedAudioTrackIndex: -1,
+    selectedAudioTrackIndex: -1,
     getVideoAudioTrackList: () => [],
-    getMergedAudioTrackEntries: () => [],
     getCurrentStreamCandidate: () => null,
     ...createPlayerScreenMethods40(),
-    ...methods60
+    ...createPlayerScreenMethods59(),
+    ...createPlayerScreenMethods60()
   };
   const origIsUsingAvPlay = PlayerController.isUsingAvPlay;
   const origGetAvPlayAudioTracks = PlayerController.getAvPlayAudioTracks;
@@ -215,22 +276,42 @@ test("getAudioEntries waits for AVPlay prepareAsync before falling back to Tizen
     PlayerController.getDashAudioTracks = () => [];
     PlayerController.getHlsAudioTracks = () => [];
 
-    // While AVPlay is actively preparing, empty avplayAudioTracks must NOT trigger WASM entries.
+    // While AVPlay is actively preparing, empty avplayAudioTracks must return ONLY the
+    // implicit startup entry (NOT WASM entries and NOT bogus HTML5 embedded entries).
     PlayerController.avplayActive = true;
     PlayerController.avplayPreparedHandled = false;
     const whilePreparing = screen.getAudioEntries();
+    assert.equal(whilePreparing.length, 1);
+    assert.equal(
+      whilePreparing[0].implicitAudioTrack,
+      true,
+      "while AVPlay is preparing, getAudioEntries must keep only the implicit startup entry"
+    );
     assert.equal(
       whilePreparing.some((entry) => entry.canTryAudioConversion === true),
       false,
       "must not offer WASM conversion before AVPlay finishes preparing"
     );
 
-    // After AVPlay finishes preparing with genuinely 0 audio tracks (stock TV), WASM entries appear.
+    // After AVPlay finishes preparing with genuinely 0 audio tracks (stock TV) and WASM ON,
+    // convertible entries appear.
     screen.trackDialogCache = {};
     PlayerController.avplayPreparedHandled = true;
     const afterPrepared = screen.getAudioEntries();
     assert.equal(afterPrepared.length, 1);
     assert.equal(afterPrepared[0].canTryAudioConversion, true);
+
+    // When WASM transcoder is disabled and AVPlay exposes 0 audio tracks, must NOT fall
+    // through to getMergedAudioTrackEntries() with bogus supported=true Matroska entries.
+    screen.trackDialogCache = {};
+    PlayerSettingsStore.set({ tizenDtsAudioConversionEnabled: false }, { silentSync: true });
+    const afterPreparedDisabled = screen.getAudioEntries();
+    assert.equal(afterPreparedDisabled.length, 1);
+    assert.equal(
+      afterPreparedDisabled[0].implicitAudioTrack,
+      true,
+      "disabled WASM with empty AVPlay tracks must not fabricate supported Matroska entries"
+    );
   } finally {
     PlayerController.isUsingAvPlay = origIsUsingAvPlay;
     PlayerController.getAvPlayAudioTracks = origGetAvPlayAudioTracks;

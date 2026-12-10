@@ -365,7 +365,9 @@ export function normalizePlayerSettings(settings = {}) {
     trailerSubtitles: persistentSettings.trailerSubtitles === true,
     vetroDirectTrailersEnabled: persistentSettings.vetroDirectTrailersEnabled !== false,
     vetroLosslessAudioEnabled: persistentSettings.vetroLosslessAudioEnabled === true,
-    tizenDtsAudioConversionEnabled: persistentSettings.tizenDtsAudioConversionEnabled !== false,
+    tizenDtsAudioConversionEnabled: Boolean(
+      persistentSettings.tizenDtsAudioConversionEnabled ?? DEFAULTS.tizenDtsAudioConversionEnabled
+    ),
     loadingOverlayEnabled: persistentSettings.loadingOverlayEnabled !== false,
     showPlayerLoadingStatus: persistentSettings.showPlayerLoadingStatus !== false,
     pauseOverlayEnabled: persistentSettings.pauseOverlayEnabled !== false,

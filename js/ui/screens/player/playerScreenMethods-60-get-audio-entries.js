@@ -118,52 +118,56 @@ export function createPlayerScreenMethods60() {
                 }
               };
             });
-          } else if (
-            Environment.isTizen() &&
-            PlayerController.isUsingAvPlay?.() &&
-            !(PlayerController.avplayActive && !PlayerController.avplayPreparedHandled) &&
-            withTizenConvertibleAudioEntries(this, []).length
-          ) {
-            // AVPlay exposes no audio track when every track is DTS or TrueHD.
-            entries = withTizenConvertibleAudioEntries(this, []);
           } else {
-            const conversion = Environment.isWebOS() ? PlayerController.webOsDtsAudioState : null;
-            const projectedTracks = Boolean(conversion?.id && this.embeddedAudioTracks.length);
-            // LG may expose only the converted track. Its native index no longer
-            // represents the source list; retain all original language choices.
-            const audioTracks = projectedTracks ? [] : this.getAudioTracks();
-            if (audioTracks.length || this.embeddedAudioTracks.length) {
-              entries = this.getMergedAudioTrackEntries(audioTracks);
-              if (projectedTracks) {
-                const selectedIndex = conversion.sourceTrackIndex ?? conversion.targetIndex;
-                entries.forEach((entry) => {
-                  entry.selected = entry.embeddedAudioTrackIndex === selectedIndex;
-                });
-              }
-            } else if (this.manifestAudioTracks.length) {
-              entries = this.manifestAudioTracks.map((track, index) => {
-                const display = formatAudioTrackDisplay(track, index);
-                const support = getAudioTrackSupportState(track);
-                return {
-                  id: `audio-manifest-${track.id}`,
-                  label: display.label,
-                  secondary: display.secondary,
-                  languageText: display.languageText,
-                  metadata: display.metadata,
-                  selected: this.selectedManifestAudioTrackId === track.id,
-                  supported: support.supported,
-                  canTryAudioConversion: Boolean(support.canTryAudioConversion),
-                  unsupportedReason: support.unsupportedReason,
-                  manifestAudioTrackId: track.id,
-                  track: {
-                    ...track,
-                    ...support
-                  }
-                };
-              });
+            const isTizenAvPlay = Environment.isTizen() && Boolean(PlayerController.isUsingAvPlay?.());
+            const tizenConvertibleEntries =
+              isTizenAvPlay && !(PlayerController.avplayActive && !PlayerController.avplayPreparedHandled)
+                ? withTizenConvertibleAudioEntries(this, [])
+                : [];
+            if (tizenConvertibleEntries.length) {
+              // AVPlay exposes no audio track when every track is DTS or TrueHD.
+              entries = tizenConvertibleEntries;
             } else {
-              const implicitEntry = this.getImplicitAudioEntry();
-              entries = implicitEntry ? [implicitEntry] : [];
+              const conversion = Environment.isWebOS() ? PlayerController.webOsDtsAudioState : null;
+              const projectedTracks = Boolean(conversion?.id && this.embeddedAudioTracks.length);
+              // LG may expose only the converted track. Its native index no longer
+              // represents the source list; retain all original language choices.
+              // On Tizen AVPlay, never fall through to HTML5/webOS embedded tracks
+              // while AVPlay is still preparing or when WASM conversion is disabled.
+              const audioTracks = projectedTracks || isTizenAvPlay ? [] : this.getAudioTracks();
+              if (audioTracks.length || (!isTizenAvPlay && this.embeddedAudioTracks.length)) {
+                entries = this.getMergedAudioTrackEntries(audioTracks);
+                if (projectedTracks) {
+                  const selectedIndex = conversion.sourceTrackIndex ?? conversion.targetIndex;
+                  entries.forEach((entry) => {
+                    entry.selected = entry.embeddedAudioTrackIndex === selectedIndex;
+                  });
+                }
+              } else if (this.manifestAudioTracks.length) {
+                entries = this.manifestAudioTracks.map((track, index) => {
+                  const display = formatAudioTrackDisplay(track, index);
+                  const support = getAudioTrackSupportState(track);
+                  return {
+                    id: `audio-manifest-${track.id}`,
+                    label: display.label,
+                    secondary: display.secondary,
+                    languageText: display.languageText,
+                    metadata: display.metadata,
+                    selected: this.selectedManifestAudioTrackId === track.id,
+                    supported: support.supported,
+                    canTryAudioConversion: Boolean(support.canTryAudioConversion),
+                    unsupportedReason: support.unsupportedReason,
+                    manifestAudioTrackId: track.id,
+                    track: {
+                      ...track,
+                      ...support
+                    }
+                  };
+                });
+              } else {
+                const implicitEntry = this.getImplicitAudioEntry();
+                entries = implicitEntry ? [implicitEntry] : [];
+              }
             }
           }
         }

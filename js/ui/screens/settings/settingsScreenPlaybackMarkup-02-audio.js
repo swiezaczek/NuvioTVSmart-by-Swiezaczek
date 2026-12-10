@@ -33,7 +33,7 @@ export function renderPlaybackAudioBody(model) {
                 {},
                 "Software-transcode unsupported DTS/TrueHD tracks on Tizen (port 2715). Turn off when using Vetro Audio Bridge v1.0.0+ (native lossless playback)."
               ),
-              checked: model.player.tizenDtsAudioConversionEnabled !== false
+              checked: Boolean(model.player.tizenDtsAudioConversionEnabled)
             })}
             ${this.renderActionRow({
               focusKey: "playback:audioLanguage",

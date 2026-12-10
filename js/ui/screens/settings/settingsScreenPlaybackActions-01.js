@@ -110,7 +110,7 @@ export function registerPlaybackActionsPart01(model) {
     resetVetroAudioBridgeCircuitBreaker?.();
   });
   this.actionMap.set("playback:tizenDtsAudioConversion", () => {
-    const nextEnabled = PlayerSettingsStore.get().tizenDtsAudioConversionEnabled === false;
+    const nextEnabled = !PlayerSettingsStore.get().tizenDtsAudioConversionEnabled;
     PlayerSettingsStore.set({ tizenDtsAudioConversionEnabled: nextEnabled });
   });
   this.actionMap.set("playback:skipIntro", () => {

@@ -10,7 +10,8 @@ export function formatAudioCodecName(value) {
     return "";
   }
 
-  const isTrueHd = /true[\s_-]*hd/.test(text) || /(?:^|[^a-z0-9])mlp(?:$|[^a-z0-9])/.test(text);
+  const isTrueHd =
+    /true[\s_-]*hd/.test(text) || /(?:^|[^a-z0-9])(?:mlp|trhd)(?:$|[^a-z0-9])/.test(text);
   if (isTrueHd && text.includes("atmos")) return "TrueHD Atmos";
   if (
     text.includes("eac3-joc") ||

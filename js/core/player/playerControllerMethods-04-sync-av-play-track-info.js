@@ -141,8 +141,10 @@ export function createPlayerControllerMethods04() {
                 "codec_tag_string",
                 "audio_type",
                 "audioType",
+                "audio_codec",
                 "audioCodec",
-                "fourCC"
+                "fourCC",
+                "fourcc"
               ]),
               codecProfile: this.pickAvPlayExtraValue(extraInfo, ["profile", "codecProfile", "codec_profile"]),
               mimeType: this.pickAvPlayExtraValue(extraInfo, ["mimeType", "sampleMimeType", "mime_type", "sample_mime_type"]),
