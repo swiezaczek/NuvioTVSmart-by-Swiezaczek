@@ -1,19 +1,8 @@
 import { ensureHeroMdbListRatings } from "./homeHeroMdbListLoad.js";
 import * as internals from "./homeScreenContext.js";
-import { hasMountedHomeDom, updateHomeDom } from "./homeDomUpdate.js";
+import { hasMountedHomeDom, shouldRefreshHomeDomDerivedSetup, updateHomeDom } from "./homeDomUpdate.js";
 import { supportsHomeGridRowWindow } from "./homeRowWindow.js";
-import { advanceHomeRowMountCap, clampHomeRowMountCap, findHomeRowIndex, getHomeRowMountPolicy } from "./homeRowMountPolicy.js";
-import { getTvRuntimePerformanceProfile } from "../../../platform/tvRuntimePerformance.js";
-import { getDeviceMemoryGb } from "../../../platform/tvPerformancePolicy.js";
 import { hasMarkedFirstHomePaint, markFirstHomePaint } from "../../../core/diagnostics/bootTiming.js";
-
-function currentHomeRowMountPolicy() {
-  return getHomeRowMountPolicy({
-    profile: getTvRuntimePerformanceProfile(),
-    deviceMemory: getDeviceMemoryGb(),
-    supportsContentVisibility: typeof globalThis.CSS?.supports === "function" && globalThis.CSS.supports("content-visibility", "hidden")
-  });
-}
 
 export function createHomeScreenMethods23() {
   const {
@@ -65,9 +54,6 @@ export function createHomeScreenMethods23() {
         !this.isRestoringFocusFromBack &&
         !this.pendingBackFocusState
       );
-      this.teardownModernTrackScrollPagination();
-      this.teardownContinueWatchingProgressiveRendering();
-      this.invalidateNavigationModel();
       const backFocusState = this.isRestoringFocusFromBack ? this.pendingBackFocusState || this.readStoredReturnFocusState() || null : null;
       const liveFocusState = this.captureCurrentFocusState();
       const savedFocusState = this.savedFocusStates?.[this.layoutMode] || null;
@@ -177,24 +163,6 @@ export function createHomeScreenMethods23() {
         this.layoutMode === "grid" && !this.isPerformanceConstrained() && !this.isLegacyTvRuntime()
           ? HOME_GRID_SAFE_MAX_COLUMNS * homeGridRowCount
           : rowItemLimit;
-      const rowMountPolicy = currentHomeRowMountPolicy();
-      if (rowMountPolicy.enabled) {
-        this.homeRowMountCap = clampHomeRowMountCap({
-          current: this.homeRowMountCap,
-          total: Number(this.rows?.length || 0),
-          initialRows: rowMountPolicy.initialRows,
-          focusRowIndex: findHomeRowIndex(this.rows, focusState?.rowKey)
-        });
-      } else {
-        this.homeRowMountCap = 0;
-      }
-      const rowsForRender = rowMountPolicy.enabled ? (this.rows || []).slice(0, this.homeRowMountCap) : this.rows;
-      if (rowMountPolicy.enabled && Number(this.rows?.length || 0)) {
-        globalThis.__NUVIO_DIAG__?.log?.(
-          `home-row-mount initial=${rowMountPolicy.initialRows} batch=${rowMountPolicy.batchRows} cap=${this.homeRowMountCap}/${this.rows.length}`
-        );
-      }
-
       this.teardownGridStickyHeader();
       this.renderedWatchedTitleIds = this.watchedTitleIds;
 
@@ -207,7 +175,7 @@ export function createHomeScreenMethods23() {
         this.catalogSeeAllMap = new Map();
       } else if (this.layoutMode === "modern") {
         modernLayoutPayload = renderModernHomeLayout({
-          rows: rowsForRender,
+          rows: this.rows,
           heroItem,
           heroCandidates: this.heroCandidates,
           continueWatchingItems: continueWatchingRows.main,
@@ -265,7 +233,7 @@ export function createHomeScreenMethods23() {
               cardStyle: this.layoutPrefs?.continueWatchingCardStyle || "card"
             })
           : "";
-        legacyRowsPayload = renderLegacyCatalogRowsMarkup(rowsForRender, {
+        legacyRowsPayload = renderLegacyCatalogRowsMarkup(this.rows, {
           layoutMode: this.layoutMode,
           showPosterLabels,
           showCatalogAddonName,
@@ -389,6 +357,22 @@ export function createHomeScreenMethods23() {
         // geometric grouping and no row window.
         this.homeGridColumnCount = supportsHomeGridRowWindow() ? gridColumnCount : null;
       }
+      // A Grid model is grouped by the measured column count, so it is only
+      // reusable while that measurement (or the geometric fallback DOM) is the
+      // one the model was built from.
+      const gridModelStale =
+        this.layoutMode === "grid" && (!this.homeGridColumnCount || this.navModel?.gridColumnCount !== this.homeGridColumnCount);
+      // Read the model before the teardown below: an unchanged render must keep
+      // the mounted model instead of invalidating it and rebuilding it.
+      const navigationModelValid =
+        Boolean(this.navModel) && this.navModel.domVersion === Number(this.navigationDomVersion || 0) && !gridModelStale;
+      // Background updates often reproduce the mounted markup exactly. The DOM,
+      // navigation model and image index are still valid then, so only a real
+      // markup change or an invalidated model needs the DOM-derived setup.
+      const refreshDomDerivedSetup = shouldRefreshHomeDomDerivedSetup({
+        markupUnchanged: markupUnchanged && canUpdateInPlace,
+        navigationModelValid
+      });
       const focusSurvived = Boolean(
         updatedInPlace &&
         liveFocusedNode?.isConnected &&
@@ -408,18 +392,23 @@ export function createHomeScreenMethods23() {
           this.container.querySelector(".home-screen-shell.home-layout-modern:not(.home-modern-landscape-posters)")
         );
       }
-      bindRootSidebarEvents(this.container, {
-        currentRoute: "home",
-        onSelectedAction: () => this.closeSidebarToContent(),
-        onExpandSidebar: () => this.openSidebar()
-      });
-      this.scheduleModernSidebarPillAutoCollapse();
+      if (refreshDomDerivedSetup) {
+        this.teardownModernTrackScrollPagination();
+        this.teardownContinueWatchingProgressiveRendering();
+        this.invalidateNavigationModel();
+        bindRootSidebarEvents(this.container, {
+          currentRoute: "home",
+          onSelectedAction: () => this.closeSidebarToContent(),
+          onExpandSidebar: () => this.openSidebar()
+        });
+        this.scheduleModernSidebarPillAutoCollapse();
 
-      this.buildNavigationModel();
-      this.bindHomeViewportEvents();
-      this.setupContinueWatchingProgressiveRendering();
-      if (this.layoutMode === "modern") {
-        this.setupModernTrackScrollPagination();
+        this.buildNavigationModel();
+        this.bindHomeViewportEvents();
+        this.setupContinueWatchingProgressiveRendering();
+        if (this.layoutMode === "modern") {
+          this.setupModernTrackScrollPagination();
+        }
       }
       const canAttemptRestore = Boolean(retainedFocusState);
       let restoredFocus = focusSurvived;
@@ -552,20 +541,15 @@ export function createHomeScreenMethods23() {
       if (!this.isInitialHomeLoading && this.hasLoadedOnce) {
         this.hasPaintedInitialHomeContent = true;
       }
-      this.ensureHomeTruncationObservers();
-      this.scheduleHomeTruncationUpdate();
-      void ensureHeroMdbListRatings.call(this);
-      this.scheduleHomeLazyImageHydration(null, { refreshIndex: true });
-      this.scheduleReturnFocusRestore();
-      if (rowMountPolicy.enabled && Number(this.homeRowMountCap || 0) < Number(this.rows?.length || 0)) {
-        this.homeRowMountCap = advanceHomeRowMountCap({
-          current: this.homeRowMountCap,
-          total: Number(this.rows?.length || 0),
-          batchRows: rowMountPolicy.batchRows
-        });
-        globalThis.__NUVIO_DIAG__?.log?.(`home-row-mount next cap=${this.homeRowMountCap}/${Number(this.rows?.length || 0)}`);
-        this.requestBackgroundRender();
+      if (refreshDomDerivedSetup) {
+        this.ensureHomeTruncationObservers();
+        this.scheduleHomeTruncationUpdate();
       }
+      void ensureHeroMdbListRatings.call(this);
+      if (refreshDomDerivedSetup) {
+        this.scheduleHomeLazyImageHydration(null, { refreshIndex: true });
+      }
+      this.scheduleReturnFocusRestore();
       const mountedRows = Number(this.navModel?.rows?.length || 0);
       const mountedCards = Number((this.navModel?.rows || []).reduce((total, rowNodes) => total + rowNodes.length, 0));
       logHomePerf("render", {

@@ -22,7 +22,6 @@ const requireConfiguredRuntimeEnv = /^(1|true|yes|on)$/i.test(
   String(process.env.NUVIO_REQUIRE_LOCAL_PROPERTIES || "")
 );
 const debugBundle = /^(1|true|yes|on)$/i.test(String(process.env.NUVIO_DEBUG_BUNDLE || ""));
-const diagnosticsBundle = /^(1|true|yes|on)$/i.test(String(process.env.NUVIO_DIAGNOSTICS || ""));
 const legacyViewport = {
   width: 1920,
   height: 1080,
@@ -795,8 +794,7 @@ async function buildBundle() {
     metafile: true,
     define: {
       "process.env.NODE_ENV": '"production"',
-      __NUVIO_APP_VERSION__: JSON.stringify(appVersion),
-      __NUVIO_DIAGNOSTICS__: JSON.stringify(diagnosticsBundle)
+      __NUVIO_APP_VERSION__: JSON.stringify(appVersion)
     }
   });
   if (

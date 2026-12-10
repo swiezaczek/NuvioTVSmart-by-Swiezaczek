@@ -5,10 +5,13 @@ import vm from "node:vm";
 import {
   clearMeasuredTvTier,
   createFramePaceMonitor,
+  getRecoveryTrialDelayMs,
   readForcedTvTier,
   readMeasuredTvTier,
+  shouldAttemptTvRecoveryTrial,
   storeMeasuredTvTier,
-  TV_FRAME_PACE_POLICY
+  TV_FRAME_PACE_POLICY,
+  TV_RECOVERY_TRIAL_POLICY
 } from "./tvAdaptiveTier.js";
 import { isLowMemoryDevice } from "./tvPerformancePolicy.js";
 
@@ -149,6 +152,21 @@ function createWatchTvFramePaceHarness({
     readForcedTvTier: () => readForcedTvTier(storage),
     storeMeasuredTvTier: (payload) => storeMeasuredTvTier(payload, storage),
     TV_FRAME_PACE_POLICY,
+    TV_RECOVERY_TRIAL_POLICY,
+    setFramePaceHomeActivityProvider: () => {},
+    buildHomeActivitySnapshot: () => ({}),
+    readHomeActivitySnapshot: () => ({}),
+    recordFramePaceDemotion: () => "",
+    HomeScreen: null,
+    getHomeArtworkJobStats: () => ({}),
+    isLowMemoryDevice,
+    getDeviceMemoryGb: () => memory,
+    shouldAttemptTvRecoveryTrial,
+    getRecoveryTrialDelayMs,
+    AmbientMode: { showing: false },
+    isAmbientTrailerPlaying: () => false,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
     createFramePaceMonitor: (opts) =>
       createFramePaceMonitor({
         ...opts,
@@ -372,6 +390,38 @@ test("createFramePaceMonitor anchors frame 1 to first rAF, discards single-frame
     "long idle gap resets slowWindowStreak instead of chaining non-consecutive windows"
   );
   assert.equal(slowCalls, 0);
+});
+
+test("watchTvFramePace wires burst guards, modern Tizen thresholds, and idle recovery trial", () => {
+  const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(source, /shouldSample:\s*shouldSampleFramePace/);
+  assert.match(
+    source,
+    /if \(!shouldSampleHomeRoute\(\) \|\| !isDirectionalDpadEvent\(event\)\) \{\s*return;\s*\}/
+  );
+  assert.match(source, /Boolean\(event\?\.repeat\)/);
+  assert.match(source, /FAST_BURST_KEY_GAP_MS/);
+  const burstGapMatch = source.match(/const FAST_BURST_KEY_GAP_MS = (\d+)/);
+  assert.ok(burstGapMatch, "FAST_BURST_KEY_GAP_MS constant should exist");
+  assert.ok(
+    Number(burstGapMatch[1]) >= TV_FRAME_PACE_POLICY.windowMs,
+    "FAST_BURST_KEY_GAP_MS must cover the full 350ms frame-pace sample window"
+  );
+  assert.match(
+    source,
+    /const isModernTizen = profile\.platform === "tizen" && !profile\.isLegacyTvRuntime/
+  );
+  assert.match(source, /slowLostMs:\s*isModernTizen \? 90 : TV_FRAME_PACE_POLICY\.slowLostMs/);
+  assert.match(source, /consecutiveSlowWindows:\s*2/);
+  assert.match(source, /burstSuppressUntil = now \+ FAST_BURST_SUPPRESS_MS/);
+  assert.match(source, /steadyLostMs:\s*TV_FRAME_PACE_POLICY\.recoverLostMs/);
+  assert.match(source, /setTier\("full"\)/);
+  // Only a demotion seen in this session may open an idle trial; a tier stored
+  // as measured slow keeps the two-session rule and its startup warm-up.
+  assert.match(source, /let demotions = 0;/);
+  // Home has no isTrailerPlaying() of its own; the ambient helper is the one
+  // that can see an inline Home trailer.
+  assert.match(source, /trailerPlaying: isAmbientTrailerPlaying\(screen\)/);
 });
 
 test("createFramePaceMonitor consecutiveSlowWindows hysteresis resets on a smooth window and fires after two consecutive slow windows", () => {

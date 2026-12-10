@@ -88,8 +88,17 @@ export function createHomeScreenMethods27() {
     async enrichContinueWatching(items = [], options = {}) {
       const shouldContinue = typeof options?.shouldContinue === "function" ? options.shouldContinue : null;
       const allItems = Array.isArray(items) ? items : [];
-      const headItems = allItems.slice(0, CW_IMMEDIATE_ENRICH_COUNT);
-      const tailItems = allItems.slice(CW_IMMEDIATE_ENRICH_COUNT);
+      // Only the cards the row mounts on first paint need the cold-start
+      // lookup burst; the rest stay visible from local progress and cache.
+      const progressiveRendering = String(this.layoutPrefs?.continueWatchingSortMode || "") !== "split_upcoming";
+      const enrichLimit =
+        this.isPerformanceConstrained?.() === true && progressiveRendering
+          ? Math.max(1, Number(this.getContinueWatchingRenderBatchSize?.() || 18))
+          : allItems.length;
+      const itemsToEnrich = allItems.slice(0, enrichLimit);
+      const cachedOverflowItems = allItems.slice(enrichLimit).map((item) => applyCachedContinueWatchingEnrichment(item));
+      const headItems = itemsToEnrich.slice(0, CW_IMMEDIATE_ENRICH_COUNT);
+      const tailItems = itemsToEnrich.slice(CW_IMMEDIATE_ENRICH_COUNT);
 
       const enrichSingleItem = async (item, batchSaves) => {
         // A superseded Home load must not keep enriching or writing cache entries.
@@ -260,7 +269,7 @@ export function createHomeScreenMethods27() {
         })()
       ]);
 
-      const inProgressItems = dedupeContinueWatchingInProgress(enrichedInProgressItems);
+      const inProgressItems = dedupeContinueWatchingInProgress([...enrichedInProgressItems, ...cachedOverflowItems]);
       const inProgressSeriesIds = new Set(
         inProgressItems
           .filter((item) => isSeriesTypeForContinueWatching(item?.contentType || item?.type))

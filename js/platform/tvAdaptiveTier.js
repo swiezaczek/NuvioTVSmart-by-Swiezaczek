@@ -17,10 +17,13 @@ export const TV_FRAME_PACE_POLICY = Object.freeze({
   sampleKeys: 12,
   frameMs: 16.7,
   lateFrameMs: 25,
-  // Single-frame gaps above this limit are treated as pauses/outliers and discarded.
-  maxFrameIntervalMs: 1000,
-  // Optional TTL for queued samples and slow-window streaks across idle gaps (0 = disabled).
-  sampleMaxAgeMs: 0,
+  // A gap this long is a discrete commit/decode stall, not the steady frame
+  // pacing this policy measures. Discard the whole window instead of billing
+  // the stall as lost animation time and demoting a TV that navigates smoothly.
+  maxFrameIntervalMs: 250,
+  // Keys are sampled one per burst, so stale samples must not chain into a slow
+  // window minutes after the navigation that produced them.
+  sampleMaxAgeMs: 30000,
   // Measured with every effect on: a 2025 OLED loses about 33 ms of each
   // window, a 2019 entry-level set 75 to 120 ms (up to a third of every
   // animation). The limit sits between the two.
@@ -33,6 +36,43 @@ export const TV_FRAME_PACE_POLICY = Object.freeze({
   // Startup renders and first-run network work are not the steady state.
   warmupMs: 20000
 });
+
+// Recovery used to depend on the same key-driven monitor that demoted the TV.
+// Fast catalog browsing suppresses those samples, so a demoted set could stay
+// constrained until the app restarted. After the viewer stops pressing keys,
+// try the full profile again; each failed trial doubles the wait so a set that
+// genuinely cannot hold the effects does not flip between the two tiers.
+export const TV_RECOVERY_TRIAL_POLICY = Object.freeze({
+  quietMs: 30000,
+  initialDelayMs: 20000,
+  maxDelayMs: 120000,
+  retryWhenBusyMs: 5000
+});
+
+export function getRecoveryTrialDelayMs(demotions = 0, policy = TV_RECOVERY_TRIAL_POLICY) {
+  const failedTrials = Math.max(0, Math.floor(Number(demotions) || 0) - 1);
+  const initialDelayMs = Math.max(0, Number(policy.initialDelayMs) || 0);
+  const maxDelayMs = Math.max(initialDelayMs, Number(policy.maxDelayMs) || initialDelayMs);
+  return Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(8, failedTrials));
+}
+
+export function shouldAttemptTvRecoveryTrial({
+  route = "",
+  hidden = false,
+  ambientShowing = false,
+  trailerPlaying = false,
+  loading = false,
+  nowMs = Date.now(),
+  lastInputAt = 0,
+  policy = TV_RECOVERY_TRIAL_POLICY
+} = {}) {
+  if (route !== "home" || hidden || ambientShowing || trailerPlaying || loading) {
+    return false;
+  }
+  const quietMs = Math.max(0, Number(policy.quietMs) || 0);
+  const lastInput = Number(lastInputAt) || 0;
+  return quietMs === 0 || lastInput <= 0 || Number(nowMs) - lastInput >= quietMs;
+}
 
 function readStorage(storage, key) {
   try {
@@ -121,6 +161,7 @@ export function createFramePaceMonitor({
   let slowWindowStreak = 0;
   let steadyWindowStreak = 0;
   let steadyReported = false;
+  let lastWindowAt = 0;
   const steadyLostMs = Number(policy.steadyLostMs ?? policy.slowLostMs);
   const noteSteadyWindow = (requiredWindows, typical) => {
     if (typical > steadyLostMs) {
@@ -135,7 +176,7 @@ export function createFramePaceMonitor({
   };
   let windowsCompleted = 0;
   let lastMedianMs = 0;
-  let lastWindowAt = 0;
+  let lastSamples = [];
 
   return {
     samples,
@@ -146,6 +187,7 @@ export function createFramePaceMonitor({
       windowsCompleted,
       slowWindowStreak,
       lastMedianMs,
+      lastSamples: lastSamples.slice(),
       samples: samples.slice()
     }),
     // Call on every key press. Presses that arrive while a window is open
@@ -170,8 +212,8 @@ export function createFramePaceMonitor({
           return;
         }
         if (lastFrameAt === null) {
-          // Anchor cadence to the first rAF callback so synchronous keydown
-          // dispatch and initial VSync phase wait do not inflate frame-1 lostMs.
+          // Anchor cadence to the first rAF so key dispatch and the initial
+          // vsync wait are not billed as lost animation time.
           if (frameAt - keyAt > maxFrameIntervalMs) {
             sampling = false;
             return;
@@ -181,6 +223,7 @@ export function createFramePaceMonitor({
           const interval = frameAt - lastFrameAt;
           lastFrameAt = frameAt;
           if (interval > maxFrameIntervalMs) {
+            // A discrete commit/decode stall says nothing about steady pacing.
             sampling = false;
             return;
           }
@@ -214,6 +257,7 @@ export function createFramePaceMonitor({
             const typical = median(samples);
             windowsCompleted += 1;
             lastMedianMs = typical;
+            lastSamples = samples.slice();
             lastWindowAt = frameAt;
             samples.length = 0;
             sampleTimestamps.length = 0;
@@ -238,6 +282,7 @@ export function createFramePaceMonitor({
             const typical = median(samples);
             windowsCompleted += 1;
             lastMedianMs = typical;
+            lastSamples = samples.slice();
             lastWindowAt = frameAt;
             if (!telemetryOnly && typical > policy.slowLostMs) {
               reported = true;
