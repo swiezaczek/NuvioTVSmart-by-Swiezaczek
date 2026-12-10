@@ -227,6 +227,13 @@ export function createHomeScreenMethods01() {
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
       viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
       this.setFocusedNode(target, { suppressDelegatedFocus: true });
+      if (this.layoutMode === "modern" && typeof this.getModernTrackAlignedScrollTarget === "function") {
+        const aligned = this.getModernTrackAlignedScrollTarget(target);
+        if (aligned?.container && Math.abs(Number(aligned.container.scrollLeft || 0) - Number(aligned.value || 0)) > 1) {
+          this.cancelScrollAnimation?.(aligned.container, "x");
+          aligned.container.scrollLeft = Math.round(Number(aligned.value || 0));
+        }
+      }
       viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
       this.lastMainFocus = target;
       this.rememberMainRowFocus(target);
@@ -235,8 +242,10 @@ export function createHomeScreenMethods01() {
       this.scheduleFocusedPosterFlow(target);
       return true;
     },
-    scheduleReturnFocusRestore() {
-      const focusState = this.pendingBackFocusState || (this.isRestoringFocusFromBack ? this.readStoredReturnFocusState() : null);
+    scheduleReturnFocusRestore(explicitFocusState = null) {
+      const focusState = explicitFocusState?.layoutMode
+        ? explicitFocusState
+        : this.pendingBackFocusState || (this.isRestoringFocusFromBack ? this.readStoredReturnFocusState() : null);
       if (!focusState?.layoutMode) {
         return;
       }

@@ -147,6 +147,10 @@ export function createHomeScreenMethods20() {
         }
         setModernSidebarPillIconOnly(this.container, this.pillIconOnly);
         this.scheduleModernSidebarPillAutoCollapse();
+        const freshLayoutPrefs = LayoutPreferences?.get?.() || null;
+        if (freshLayoutPrefs && String(freshLayoutPrefs.homeLayout || "classic").toLowerCase() === String(this.layoutMode || "")) {
+          this.layoutPrefs = freshLayoutPrefs;
+        }
         this.homeLoadToken = (this.homeLoadToken || 0) + 1;
         if (shouldRepaintPreservedHome) {
           // The TV DOM was kept alive while the order screen was open. Repaint
@@ -160,6 +164,7 @@ export function createHomeScreenMethods20() {
           this.setupModernTrackScrollPagination();
         }
         const restoredFocus = this.restoreFocusState(returnFocusState);
+        const postLayoutReturnFocusState = restoredFocus && returnFocusState?.layoutMode ? returnFocusState : null;
         if (restoredFocus) {
           this.isRestoringFocusFromBack = false;
           this.clearStoredReturnFocusState();
@@ -167,6 +172,9 @@ export function createHomeScreenMethods20() {
           ScreenUtils.setInitialFocus(this.container, this.getInitialFocusSelector());
         }
         this.syncFocusedCollectionCardState();
+        if (!shouldRepaintPreservedHome && this.heroItem) {
+          this.applyHeroToDom?.();
+        }
         if (this.layoutMode === "grid") {
           this.setupGridStickyHeader(Boolean(this.layoutPrefs?.heroSectionEnabled) && Boolean(this.heroItem));
         }
@@ -176,7 +184,7 @@ export function createHomeScreenMethods20() {
         this.ensureHomeTruncationObservers();
         this.scheduleHomeTruncationUpdate();
         this.scheduleHomeLazyImageHydration();
-        this.scheduleReturnFocusRestore();
+        this.scheduleReturnFocusRestore(postLayoutReturnFocusState);
         this.ensureStartupSyncSubscription();
         this.refreshHomeAfterRouteReturn({
           preserveReturnState: true,

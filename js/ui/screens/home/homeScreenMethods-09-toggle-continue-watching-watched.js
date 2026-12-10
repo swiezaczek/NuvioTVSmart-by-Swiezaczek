@@ -89,7 +89,21 @@ export function createHomeScreenMethods09() {
         return false;
       }
       if (this.isContinueWatchingItemWatched(normalized)) {
-        // Already watched: the menu action only has to drop the row.
+        // Already watched (e.g. rewatch): still overwrite the unfinished progress
+        // entry with a completed marker so Continue Watching does not rehydrate it.
+        await watchProgressRepository.saveProgress({
+          contentId: normalized.contentId,
+          imdbId: normalized.imdbId || null,
+          tmdbId: normalized.tmdbId || null,
+          traktId: normalized.traktId || null,
+          contentType: normalized.type || "movie",
+          videoId: normalized.videoId || null,
+          season: normalized.season ?? null,
+          episode: normalized.episode ?? null,
+          positionMs: 100,
+          durationMs: 100,
+          updatedAt: Date.now()
+        });
         this.pruneContinueWatchingItem(normalized);
         return true;
       }
@@ -179,6 +193,25 @@ export function createHomeScreenMethods09() {
 
       if (option.action === "markWatched") {
         if (wasAlreadyWatched) {
+          if (normalized?.contentId) {
+            try {
+              await watchProgressRepository.saveProgress({
+                contentId: normalized.contentId,
+                imdbId: normalized.imdbId || null,
+                tmdbId: normalized.tmdbId || null,
+                traktId: normalized.traktId || null,
+                contentType: normalized.type || "movie",
+                videoId: normalized.videoId || null,
+                season: normalized.season ?? null,
+                episode: normalized.episode ?? null,
+                positionMs: 100,
+                durationMs: 100,
+                updatedAt: Date.now()
+              });
+            } catch (error) {
+              console.warn("Failed to save completed watch progress for already-watched item", error);
+            }
+          }
           return true;
         }
         let ok = false;
@@ -411,6 +444,20 @@ export function createHomeScreenMethods09() {
       const initialWatched = Boolean(this.posterHoldMenu?.isWatched);
       const currentWatchedItems = Array.isArray(this.watchedItems) ? this.watchedItems : [];
       const removedWatchedEntries = currentWatchedItems.filter((entry) => watchedItemsShareIdentity(entry, item));
+      const inContinueWatching =
+        !initialWatched &&
+        Array.isArray(this.continueWatchingDisplay) &&
+        this.continueWatchingDisplay.some((entry) => watchedItemsShareIdentity(entry, item));
+      const cwMutationToken = inContinueWatching ? (this._cwHoldMutationToken = (this._cwHoldMutationToken || 0) + 1) : null;
+      const cwSnapshot = inContinueWatching
+        ? {
+            allProgress: Array.isArray(this.allProgress) ? [...this.allProgress] : [],
+            continueWatching: Array.isArray(this.continueWatching) ? [...this.continueWatching] : [],
+            continueWatchingDisplay: Array.isArray(this.continueWatchingDisplay) ? [...this.continueWatchingDisplay] : [],
+            nextUpProgressCandidates: Array.isArray(this.nextUpProgressCandidates) ? [...this.nextUpProgressCandidates] : [],
+            heroItem: this.heroItem
+          }
+        : null;
       if (initialWatched) {
         this.watchedItems = currentWatchedItems.filter((entry) => !watchedItemsShareIdentity(entry, item));
       } else {
@@ -428,6 +475,16 @@ export function createHomeScreenMethods09() {
         ];
       }
       this.watchedTitleIds = buildWatchedTitleIdSet(this.watchedItems);
+      if (inContinueWatching && typeof this.pruneContinueWatchingItem === "function") {
+        this.pruneContinueWatchingItem({
+          contentId: item.id,
+          type: item.type || "movie",
+          imdbId: item.imdbId || null,
+          tmdbId: item.tmdbId || null,
+          traktId: item.traktId || null,
+          videoId: null
+        });
+      }
 
       // Restore card focus before render() so both HomeScreen and FolderDetailScreen
       // keep live focus on the card while remote provider writes settle in the background.
@@ -457,6 +514,13 @@ export function createHomeScreenMethods09() {
           this.watchedItems = latestWatchedItems.filter((entry) => !watchedItemsShareIdentity(entry, item));
         }
         this.watchedTitleIds = buildWatchedTitleIdSet(this.watchedItems);
+        if (cwSnapshot && this._cwHoldMutationToken === cwMutationToken) {
+          this.allProgress = cwSnapshot.allProgress;
+          this.continueWatching = cwSnapshot.continueWatching;
+          this.continueWatchingDisplay = cwSnapshot.continueWatchingDisplay;
+          this.nextUpProgressCandidates = cwSnapshot.nextUpProgressCandidates;
+          this.heroItem = cwSnapshot.heroItem;
+        }
       }
       this.render();
       return ok;

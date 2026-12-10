@@ -114,7 +114,11 @@ export function createHomeScreenMethods23() {
         : null;
       const focusState =
         pendingPosterFocusState ||
-        (!this.homeHoldFocusLocked && retainedFocusState && retainedFocusState.focusKind === "item" ? retainedFocusState : null);
+        (!this.homeHoldFocusLocked &&
+        retainedFocusState &&
+        (retainedFocusState.focusKind === "item" || retainedFocusState.focusKind === "continue")
+          ? retainedFocusState
+          : null);
       const continueWatchingEnabled = this.layoutPrefs?.continueWatchingEnabled !== false;
       const continueWatchingRows = continueWatchingEnabled
         ? partitionContinueWatchingRows(this.continueWatchingDisplay || [], this.layoutPrefs?.continueWatchingSortMode)
@@ -141,7 +145,7 @@ export function createHomeScreenMethods23() {
         this.layoutMode === "modern" &&
         Boolean(focusedPosterFlowConfig.shouldExpand) &&
         Number(this.layoutPrefs?.focusedPosterBackdropExpandDelaySeconds ?? 3) <= 0 &&
-        Boolean(focusState);
+        focusState?.focusKind === "item";
       const rowItemLimit = this.getRowItemLimit();
       const classicCatalogRowItemLimit =
         this.layoutMode === "classic" && !this.isPerformanceConstrained() && !this.isLegacyTvRuntime()
@@ -518,6 +522,7 @@ export function createHomeScreenMethods23() {
         this.lastMainFocus = liveFocusedNode;
         this.rememberMainRowFocus(liveFocusedNode);
       }
+      const postLayoutReturnFocusState = restoredFocus && backFocusState?.layoutMode ? backFocusState : null;
       if (restoredFocus && (backFocusState || this.isRestoringFocusFromBack)) {
         this.isRestoringFocusFromBack = false;
         this.clearStoredReturnFocusState();
@@ -549,7 +554,7 @@ export function createHomeScreenMethods23() {
       if (refreshDomDerivedSetup) {
         this.scheduleHomeLazyImageHydration(null, { refreshIndex: true });
       }
-      this.scheduleReturnFocusRestore();
+      this.scheduleReturnFocusRestore(postLayoutReturnFocusState);
       const mountedRows = Number(this.navModel?.rows?.length || 0);
       const mountedCards = Number((this.navModel?.rows || []).reduce((total, rowNodes) => total + rowNodes.length, 0));
       logHomePerf("render", {
