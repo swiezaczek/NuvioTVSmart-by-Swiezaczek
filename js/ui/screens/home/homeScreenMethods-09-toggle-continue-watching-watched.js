@@ -131,7 +131,11 @@ export function createHomeScreenMethods09() {
         return true;
       }
       // Android removes all progress for an InProgress title, not only the
-      // currently displayed episode. Keep the in-memory projection in sync too.
+      // currently displayed episode. Dismiss Next Up for series too so a prior
+      // watched episode does not immediately resurrect the series on refresh.
+      if (isSeriesTypeForContinueWatching(normalized.type)) {
+        ContinueWatchingPreferences.addDismissedNextUpKey(normalized.contentId);
+      }
       await watchProgressRepository.removeProgress(normalized.contentId);
       if (prune !== false) {
         this.pruneContinueWatchingItem({ ...normalized, videoId: null });
