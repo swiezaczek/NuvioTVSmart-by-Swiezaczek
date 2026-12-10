@@ -28,7 +28,7 @@
 >
 > Paired with the **[vetro-audio-bridge](https://github.com/swiezaczek/vetro-audio-bridge/releases/latest)** Vetro Shard (`v1.0.0+`):
 >
-> - **Native system-wide lossless audio on Samsung Tizen (`v1.0.0+`)**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly at the TV system layer (`muse-server` + `mmpcmsink` + live DSP) — **zero port `8103` and zero Nuvio configuration needed**.
+> - **Native system-wide lossless audio on Samsung Tizen (`v1.0.0+`)**: decodes **DTS / DTS-HD MA / DTS:X**, **Dolby TrueHD / MLP**, and **hi-res FLAC / PCM (`> 48 kHz`)** directly at the TV system layer (`muse-server` + `mmpcmsink` + live DSP) — **zero port `8103` and zero Nuvio configuration needed**. Nuvio automatically recognizes Layer-0A AVPlay DTS/TrueHD tracks without launching its built-in WASM→AC-3 transcoder, and adds a **Settings → Playback → Audio (`Built-in DTS/TrueHD → AC-3 Transcoder`)** toggle so you can hard-disable port `2715` software transcoding completely.
 > - **Legacy port `8103` opt-in for `v0.2.x`**: the **Nuvio Settings → Playback → Audio (`Lossless Audio Bridge (Vetro — Legacy)`)** toggle (disabled by default) and `Vetro Lossless (Legacy)` picker badges are kept only as an opt-in fallback for older `v0.2.x` (`DEC1` `:8103`) installations, with transparent fallback to WASM→AC-3 or native AVPlay whenever disabled or unavailable.
 >
 > Paired with the **[vetro-nuvio-updater](https://github.com/swiezaczek/vetro-nuvio-updater/releases/latest)** Vetro Shard (local port `8104`):

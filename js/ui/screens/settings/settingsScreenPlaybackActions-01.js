@@ -109,6 +109,10 @@ export function registerPlaybackActionsPart01(model) {
     PlayerSettingsStore.set({ vetroLosslessAudioEnabled: nextEnabled });
     resetVetroAudioBridgeCircuitBreaker?.();
   });
+  this.actionMap.set("playback:tizenDtsAudioConversion", () => {
+    const nextEnabled = PlayerSettingsStore.get().tizenDtsAudioConversionEnabled === false;
+    PlayerSettingsStore.set({ tizenDtsAudioConversionEnabled: nextEnabled });
+  });
   this.actionMap.set("playback:skipIntro", () => {
     PlayerSettingsStore.set({ skipIntroEnabled: !PlayerSettingsStore.get().skipIntroEnabled });
   });

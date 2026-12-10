@@ -118,7 +118,12 @@ export function createPlayerScreenMethods60() {
                 }
               };
             });
-          } else if (Environment.isTizen() && PlayerController.isUsingAvPlay?.() && withTizenConvertibleAudioEntries(this, []).length) {
+          } else if (
+            Environment.isTizen() &&
+            PlayerController.isUsingAvPlay?.() &&
+            !(PlayerController.avplayActive && !PlayerController.avplayPreparedHandled) &&
+            withTizenConvertibleAudioEntries(this, []).length
+          ) {
             // AVPlay exposes no audio track when every track is DTS or TrueHD.
             entries = withTizenConvertibleAudioEntries(this, []);
           } else {

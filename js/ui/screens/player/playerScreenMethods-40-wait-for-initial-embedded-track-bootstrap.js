@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { getAudioCodecFamily } from "../../../core/player/audioTrackCodecMetadata.js";
 
 export function createPlayerScreenMethods40() {
   const {
@@ -252,15 +253,31 @@ export function createPlayerScreenMethods40() {
 
       const avplayCodecTracks = avplayTracks.filter((entry) => getCanonicalCodec(entry) === avplayCodec);
       const embeddedCodecTracks = (this.embeddedAudioTracks || []).filter((entry) => getCanonicalCodec(entry) === avplayCodec);
-      if (embeddedCodecTracks.length !== avplayCodecTracks.length) {
-        return null;
+      if (embeddedCodecTracks.length === avplayCodecTracks.length) {
+        const avplayCodecOrdinal = avplayTracks.slice(0, avplayOrdinal).filter((entry) => getCanonicalCodec(entry) === avplayCodec).length;
+        // AVPlay omits unsupported codecs and renumbers the remaining tracks, so
+        // its index is not the container stream index. Codec occurrence is the
+        // only identity shared by both lists.
+        return embeddedCodecTracks[avplayCodecOrdinal] || null;
       }
 
-      const avplayCodecOrdinal = avplayTracks.slice(0, avplayOrdinal).filter((entry) => getCanonicalCodec(entry) === avplayCodec).length;
-      // AVPlay omits unsupported codecs and renumbers the remaining tracks, so
-      // its index is not the container stream index. Codec occurrence is the
-      // only identity shared by both lists.
-      return embeddedCodecTracks[avplayCodecOrdinal] || null;
+      // Layer-0A unlocked AVPlay tracks may report e.g. DTS-HD or TrueHD while
+      // Matroska CodecID reports A_DTS (DTS) or TrueHD Atmos; fall back to
+      // codec family occurrence when exact subtype counts differ.
+      const getCodecFamily = (entry) => getAudioCodecFamily(getAuthoritativeAudioCodecValue(entry));
+      const avplayFamily = getCodecFamily(track) || getCodecFamily(avplayTracks[avplayOrdinal]);
+      if (avplayFamily) {
+        const avplayFamilyTracks = avplayTracks.filter((entry) => getCodecFamily(entry) === avplayFamily);
+        const embeddedFamilyTracks = (this.embeddedAudioTracks || []).filter((entry) => getCodecFamily(entry) === avplayFamily);
+        if (embeddedFamilyTracks.length === avplayFamilyTracks.length) {
+          const avplayFamilyOrdinal = avplayTracks
+            .slice(0, avplayOrdinal)
+            .filter((entry) => getCodecFamily(entry) === avplayFamily).length;
+          return embeddedFamilyTracks[avplayFamilyOrdinal] || null;
+        }
+      }
+
+      return null;
     },
     getEmbeddedAudioTrackByNativeIndex(index) {
       const targetIndex = Number(index);

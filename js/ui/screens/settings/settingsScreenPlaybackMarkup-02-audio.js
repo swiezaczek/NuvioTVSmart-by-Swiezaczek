@@ -25,6 +25,16 @@ export function renderPlaybackAudioBody(model) {
               ),
               checked: model.player.vetroLosslessAudioEnabled === true
             })}
+            ${this.renderToggleRow({
+              focusKey: "playback:tizenDtsAudioConversion",
+              title: t("settings.playback.tizenDtsAudioConversion.title", {}, "Built-in DTS/TrueHD → AC-3 Transcoder"),
+              subtitle: t(
+                "settings.playback.tizenDtsAudioConversion.subtitle",
+                {},
+                "Software-transcode unsupported DTS/TrueHD tracks on Tizen (port 2715). Turn off when using Vetro Audio Bridge v1.0.0+ (native lossless playback)."
+              ),
+              checked: model.player.tizenDtsAudioConversionEnabled !== false
+            })}
             ${this.renderActionRow({
               focusKey: "playback:audioLanguage",
               title: t("settings.playback.preferredAudio.title"),

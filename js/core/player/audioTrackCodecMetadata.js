@@ -10,7 +10,8 @@ export function formatAudioCodecName(value) {
     return "";
   }
 
-  if (text.includes("truehd") && text.includes("atmos")) return "TrueHD Atmos";
+  const isTrueHd = /true[\s_-]*hd/.test(text) || /(?:^|[^a-z0-9])mlp(?:$|[^a-z0-9])/.test(text);
+  if (isTrueHd && text.includes("atmos")) return "TrueHD Atmos";
   if (
     text.includes("eac3-joc") ||
     text.includes("ec-3-joc") ||
@@ -19,10 +20,10 @@ export function formatAudioCodecName(value) {
     text.includes("atmos")
   )
     return "E-AC-3-JOC";
-  if (text.includes("truehd")) return "TrueHD";
-  if (text.includes("dts-hd")) return "DTS-HD";
+  if (isTrueHd) return "TrueHD";
+  if (/dts[\s_-]*hd/.test(text)) return "DTS-HD";
   if (text.includes("dts express")) return "DTS Express";
-  if (text.includes("dts")) return "DTS";
+  if (text.includes("dts") || /(?:^|[^a-z0-9])dca(?:$|[^a-z0-9])/.test(text)) return "DTS";
   if (
     text.includes("ec-3") ||
     text.includes("eac3") ||

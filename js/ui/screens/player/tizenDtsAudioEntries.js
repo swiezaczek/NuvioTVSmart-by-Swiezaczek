@@ -1,6 +1,7 @@
 import { PlayerController } from "../../../core/player/playerController.js";
 import {
   formatAudioCodecName,
+  getAudioCodecFamily,
   getAuthoritativeAudioCodecValue
 } from "../../../core/player/audioTrackCodecMetadata.js";
 import { canUseTizenDtsAudioConversion } from "../../../platform/tizen/tizenDtsAudioTranscoder.js";
@@ -165,6 +166,17 @@ export function withTizenConvertibleAudioEntries(screen, avplayEntries) {
   }
 
   const avplayTracks = PlayerController.getAvPlayAudioTracks?.() || [];
+  const avplayCodecFamilies = new Set(
+    avplayTracks
+      .map((track) => getAudioCodecFamily(getAuthoritativeAudioCodecValue(track)))
+      .filter(Boolean)
+  );
+  const isNativelyExposedByAvPlay = (track) => {
+    const family = getAudioCodecFamily(getAuthoritativeAudioCodecValue(track));
+    return Boolean(family && avplayCodecFamilies.has(family));
+  };
+  const canConvertTrack = (track) =>
+    dtsConversionAvailable && isConvertible(track) && !isNativelyExposedByAvPlay(track);
   const byEmbedded = new Map();
   const byEmbeddedIndex = new Map();
   avplayEntries.forEach((entry, index) => {
@@ -181,7 +193,7 @@ export function withTizenConvertibleAudioEntries(screen, avplayEntries) {
   const hasHiddenConvertible = embedded.some(
     (track, index) =>
       !matchedEntryFor(track, index) &&
-      ((dtsConversionAvailable && isConvertible(track)) ||
+      (canConvertTrack(track) ||
         canRouteViaVetroBridge(track, embeddedIndexOf(track, index), bridgeAvailable))
   );
   const hasVisibleBridgeEligible =
@@ -237,7 +249,7 @@ export function withTizenConvertibleAudioEntries(screen, avplayEntries) {
           }
         )
       );
-    } else if (dtsConversionAvailable && isConvertible(track)) {
+    } else if (canConvertTrack(track)) {
       entries.push(embeddedEntry(track, index, embeddedIdx === pendingDts, true));
     } else if (bridgeActive) {
       // When AVPlay audio is disabled for Vetro Bridge, AVPlay may omit native
@@ -273,11 +285,25 @@ export function findTizenAvPlayAudioTrackIndex(
   if (targetPosition < 0) return -1;
   const codec = codecOf(embedded[targetPosition], targetPosition);
   const sameCodec = embedded.filter((track, index) => codecOf(track, index) === codec);
-  const avplayTracks = (PlayerController.getAvPlayAudioTracks?.() || []).filter(
-    (track) => canonicalCodec(track) === codec
+  const allAvPlayTracks = PlayerController.getAvPlayAudioTracks?.() || [];
+  const avplayTracks = allAvPlayTracks.filter((track) => canonicalCodec(track) === codec);
+  if (codec && sameCodec.length === avplayTracks.length) {
+    const index = Number(
+      avplayTracks[sameCodec.indexOf(embedded[targetPosition])]?.avplayTrackIndex
+    );
+    return Number.isFinite(index) ? index : -1;
+  }
+  const familyOf = (track, index) => getAudioCodecFamily(codecOf(track, index));
+  const family = familyOf(embedded[targetPosition], targetPosition);
+  if (!family) return -1;
+  const sameFamily = embedded.filter((track, index) => familyOf(track, index) === family);
+  const avplayFamilyTracks = allAvPlayTracks.filter(
+    (track) => getAudioCodecFamily(canonicalCodec(track)) === family
   );
-  if (!codec || sameCodec.length !== avplayTracks.length) return -1;
-  const index = Number(avplayTracks[sameCodec.indexOf(embedded[targetPosition])]?.avplayTrackIndex);
+  if (sameFamily.length !== avplayFamilyTracks.length) return -1;
+  const index = Number(
+    avplayFamilyTracks[sameFamily.indexOf(embedded[targetPosition])]?.avplayTrackIndex
+  );
   return Number.isFinite(index) ? index : -1;
 }
 

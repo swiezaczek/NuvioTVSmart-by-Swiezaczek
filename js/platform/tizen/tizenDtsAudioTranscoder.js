@@ -1,3 +1,4 @@
+import { PlayerSettingsStore } from "../../data/local/playerSettingsStore.js";
 import { Platform } from "../index.js";
 import { TizenCapabilities } from "./tizenCapabilities.js";
 import { TizenEngineFsService } from "./tizenEngineFsService.js";
@@ -241,9 +242,20 @@ function poll(controller, state) {
     }
   }, 500);
 }
+export function isTizenDtsAudioConversionEnabled() {
+  if (typeof globalThis.localStorage?.getItem !== "function") {
+    return true;
+  }
+  try {
+    return PlayerSettingsStore.get()?.tizenDtsAudioConversionEnabled !== false;
+  } catch (_) {
+    return true;
+  }
+}
 export function canUseTizenDtsAudioConversion() {
   if (!Platform.isTizen() || typeof WebAssembly !== "object" || typeof Worker !== "function")
     return false;
+  if (!isTizenDtsAudioConversionEnabled()) return false;
   // Firmware can report web.service=false and still start the packaged service
   // through the legacy launch that ensureStarted({ purpose: "subtitle" }) uses.
   const capabilities = TizenCapabilities.get();
@@ -345,6 +357,7 @@ export function createTizenDtsAudioMethods() {
       const needsRestore = Boolean(previous?.id);
       this.stopTizenDtsAudioTranscode();
       const key = `${originalUrl}|${embeddedIndex}`;
+      const allowAttempt = Boolean(attempt && canUseTizenDtsAudioConversion());
       const state = {
         originalUrl,
         targetIndex: embeddedIndex,
@@ -353,12 +366,12 @@ export function createTizenDtsAudioMethods() {
         cancelled: false,
         fallingBack: false,
         resumePlayback: Boolean(resumeAfterSwitch || this.isPlaying || this.startupAudioGateActive),
-        preparing: Boolean(needsRestore || (attempt && !this.tizenDtsAudioFailures.has(key))),
+        preparing: Boolean(needsRestore || (allowAttempt && !this.tizenDtsAudioFailures.has(key))),
         onReady: selectTrack,
         onFallback: selectFallback
       };
       this.tizenDtsAudioState = state;
-      if (state.preparing && attempt && this.isPlaying) {
+      if (state.preparing && allowAttempt && this.isPlaying) {
         // The original file plays without this track: hold it while preparing.
         try {
           this.getAvPlay()?.pause?.();
@@ -367,7 +380,7 @@ export function createTizenDtsAudioMethods() {
       }
       emitChanged(this);
       void (async () => {
-        if (!attempt || this.tizenDtsAudioFailures.has(key)) {
+        if (!allowAttempt || this.tizenDtsAudioFailures.has(key)) {
           try {
             if (needsRestore) await reload(this, state, originalUrl);
             else if (active(this, state)) {
