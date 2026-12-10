@@ -8,6 +8,7 @@ import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-foc
 import * as internals from "./homeScreenContext.js";
 
 const CW_IMMEDIATE_ENRICH_COUNT = 12;
+const CW_FULL_TIER_ENRICH_LIMIT = 50;
 const CW_BACKGROUND_ENRICH_QUIET_MS = 1500;
 const CW_BACKGROUND_ENRICH_POLL_MS = 200;
 const CW_BACKGROUND_ENRICH_CHUNK_SIZE = 6;
@@ -91,10 +92,11 @@ export function createHomeScreenMethods27() {
       // Only the cards the row mounts on first paint need the cold-start
       // lookup burst; the rest stay visible from local progress and cache.
       const progressiveRendering = String(this.layoutPrefs?.continueWatchingSortMode || "") !== "split_upcoming";
-      const enrichLimit =
-        this.isPerformanceConstrained?.() === true && progressiveRendering
+      const enrichLimit = progressiveRendering
+        ? this.isPerformanceConstrained?.() === true
           ? Math.max(1, Number(this.getContinueWatchingRenderBatchSize?.() || 18))
-          : allItems.length;
+          : Math.min(allItems.length, CW_FULL_TIER_ENRICH_LIMIT)
+        : allItems.length;
       const itemsToEnrich = allItems.slice(0, enrichLimit);
       const cachedOverflowItems = allItems.slice(enrichLimit).map((item) => applyCachedContinueWatchingEnrichment(item));
       const headItems = itemsToEnrich.slice(0, CW_IMMEDIATE_ENRICH_COUNT);
@@ -224,14 +226,23 @@ export function createHomeScreenMethods27() {
         const enrichedHead = await mapWithConcurrency(headItems, CW_MAX_ENRICHMENT_CONCURRENCY, (item) =>
           enrichSingleItem(item, headSaves)
         );
-        if (!tailItems.length) {
-          if (headSaves.length && (!shouldContinue || shouldContinue())) {
-            saveContinueWatchingEnrichments(headSaves);
-          }
-          return enrichedHead;
-        }
         if (headSaves.length && (!shouldContinue || shouldContinue())) {
           saveContinueWatchingEnrichments(headSaves);
+        }
+        if (typeof options?.onHeadReady === "function" && (!shouldContinue || shouldContinue()) && enrichedHead.length) {
+          try {
+            const partialInProgress = dedupeContinueWatchingInProgress([
+              ...enrichedHead,
+              ...tailItems.map((item) => applyCachedContinueWatchingEnrichment(item)),
+              ...cachedOverflowItems
+            ]);
+            options.onHeadReady(partialInProgress);
+          } catch (error) {
+            console.warn("Continue watching partial publish failed", error);
+          }
+        }
+        if (!tailItems.length) {
+          return enrichedHead;
         }
         const enrichedAll = [...enrichedHead];
         const tailSaves = [];
