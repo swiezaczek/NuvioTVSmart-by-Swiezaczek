@@ -52,6 +52,7 @@ function createFakeVideo() {
 function createFakeAvPlay({
   state = "PLAYING",
   throwOnGetState = false,
+  autoPrepare = true,
   currentTimeMs = 45_000,
   durationMs = 120_000
 } = {}) {
@@ -103,7 +104,9 @@ function createFakeAvPlay({
     getStreamingProperty: () => "",
     prepareAsync(onPrepared) {
       this.state = "READY";
-      onPrepared?.();
+      if (autoPrepare) {
+        onPrepared?.();
+      }
     },
     play() {
       calls.push(["play"]);
@@ -211,7 +214,7 @@ test("PlayerController.stop retries teardownAvPlay when playbackSessionActive is
   });
 });
 
-test("AVPlay onstreamcompleted stops and closes native AVPlay while preserving ended timeline", async () => {
+test("AVPlay onstreamcompleted stops and closes native AVPlay while preserving the ended timeline", async () => {
   const avplay = createFakeAvPlay({ state: "NONE", currentTimeMs: 119_500, durationMs: 120_000 });
   await withTizenAvPlay(avplay, ({ video }) => {
     PlayerController.playbackSessionActive = true;
@@ -246,6 +249,37 @@ test("AVPlay onstreamcompleted stops and closes native AVPlay while preserving e
     assert.equal(PlayerController.getCurrentTimeSeconds(), 120);
     assert.equal(PlayerController.getDurationSeconds(), 120);
     assert.ok(video.events.some((event) => event.type === "ended"));
+  });
+});
+
+test("AVPlay onerror before playback starts keeps the native session for deferred startup recovery", async () => {
+  const avplay = createFakeAvPlay({ state: "NONE", autoPrepare: false });
+  await withTizenAvPlay(avplay, () => {
+    PlayerController.playbackSessionActive = true;
+    PlayerController.currentPlaybackUrl = "https://cdn.example/hdr-startup.mkv";
+    PlayerController.playRequestToken = 73;
+
+    assert.equal(
+      PlayerController.playWithAvPlay(
+        "https://cdn.example/hdr-startup.mkv",
+        {},
+        "video/x-matroska",
+        73
+      ),
+      true
+    );
+    assert.equal(avplay.state, "READY", "prepareAsync succeeded but playback has not started");
+    avplay.calls.length = 0;
+
+    avplay.listener.onerror("PLAYER_ERROR_CONNECTION_FAILED");
+
+    const callNames = avplay.calls.map(([name]) => name);
+    assert.ok(!callNames.includes("stop"), "must not stop a session that was never started");
+    assert.ok(
+      !callNames.includes("close"),
+      "must not close before the deferred startup recovery can play"
+    );
+    assert.equal(avplay.state, "READY");
   });
 });
 

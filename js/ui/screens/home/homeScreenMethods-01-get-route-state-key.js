@@ -242,10 +242,8 @@ export function createHomeScreenMethods01() {
       this.scheduleFocusedPosterFlow(target);
       return true;
     },
-    scheduleReturnFocusRestore(explicitFocusState = null) {
-      const focusState = explicitFocusState?.layoutMode
-        ? explicitFocusState
-        : this.pendingBackFocusState || (this.isRestoringFocusFromBack ? this.readStoredReturnFocusState() : null);
+    scheduleReturnFocusRestore() {
+      const focusState = this.pendingBackFocusState || (this.isRestoringFocusFromBack ? this.readStoredReturnFocusState() : null);
       if (!focusState?.layoutMode) {
         return;
       }

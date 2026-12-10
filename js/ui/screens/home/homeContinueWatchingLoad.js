@@ -8,6 +8,8 @@ import {
 import { selectContinueWatchingDisplayItems } from "./homeScreenHelpers-09-normalize-continue-watching-item.js";
 import { splitNextUpCandidates, startHomeOlderNextUpPass } from "./homeOlderNextUpPass.js";
 import { TraktSettingsStore } from "../../../data/local/traktSettingsStore.js";
+import { collectCompletedEpisodeSeeds, isActiveSeriesResume } from "./continueWatchingResumeRules.js";
+import { isLiveContinueWatchingItem } from "./liveContinueWatching.js";
 
 export function startHomeContinueWatchingLoad(context) {
   const {
@@ -78,9 +80,16 @@ export function startHomeContinueWatchingLoad(context) {
         sourceLoadState?.sourceKey === continueWatchingSourceKey &&
         sourceLoadState.loaded === true
       );
-      this.allProgress = Array.isArray(allProgress) ? allProgress : [];
-      this.continueWatching = Array.isArray(continueWatching) ? continueWatching : [];
+      this.allProgress = (Array.isArray(allProgress) ? allProgress : []).filter((entry) => !isLiveContinueWatchingItem(entry));
+      this.continueWatching = (Array.isArray(continueWatching) ? continueWatching : []).filter(
+        (entry) => !isLiveContinueWatchingItem(entry)
+      );
       this.watchedItems = await watchedItemsPromise;
+      // A resume completed later (on another device, or a later episode) is stale and gives way to Next Up.
+      const completedEpisodeSeeds = collectCompletedEpisodeSeeds(this.allProgress, this.watchedItems);
+      this.continueWatching = this.continueWatching.filter((item) =>
+        isActiveSeriesResume(item, completedEpisodeSeeds, prefs.nextUpFromFurthestEpisode !== false)
+      );
       this.watchedTitleIds = buildWatchedTitleIdSet(this.watchedItems);
       void this.refreshWatchedTitleState({ token });
       if (!isCurrentHomeContinueWatchingLoad()) {

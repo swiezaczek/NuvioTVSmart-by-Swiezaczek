@@ -3,6 +3,9 @@ import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
 import { isVetroDirectTrailerEnabledAndConfigured, wasVetroTrailerUnavailable } from "../../../core/detail/vetroTrailerResolver.js";
 import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
+import { buildClassicExpandedPosterCopy } from "./classicExpandedPosterCopy.js";
+import { createHeroDescriptionAutoScroller } from "./heroDescriptionAutoScroll.js";
+import { showHomeRatings } from "../../../core/util/imdbRatingVisibility.js";
 
 // YouTube draws its own startup chrome (title, share, transport controls) even
 // with controls=0 and only hides it a few seconds after playback starts. Keep
@@ -708,6 +711,7 @@ export function createHomeScreenMethods13() {
         }
         target.classList.remove("is-expanded", "is-trailer-active", "is-expanded-backdrop-ready");
         expandedSet?.delete(target);
+        this.removeClassicExpandedPosterCopy(target);
         this.releaseFocusedPosterArtwork(target);
         const trailerLayer = target.querySelector(".home-poster-trailer-layer");
         cancelDeferredTrailerMountEntry(this, trailerLayer);
@@ -744,7 +748,7 @@ export function createHomeScreenMethods13() {
       }
     },
     expandFocusedPoster(node) {
-      if (!this.isModernPosterNode(node)) {
+      if (!this.isExpandablePosterNode(node)) {
         return;
       }
       let hasOtherExpandedPosters = false;
@@ -766,6 +770,7 @@ export function createHomeScreenMethods13() {
       }
       node.classList.add("is-expanded");
       getOwnExpandedPosterCards(this, { create: true })?.add(node);
+      this.mountClassicExpandedPosterCopy(node);
       this.hydrateFocusedPosterAssets(node);
       this.expandedPosterNode = node;
       requestAnimationFrame(() => {
@@ -774,7 +779,49 @@ export function createHomeScreenMethods13() {
         }
       });
     },
+    // Android ContentCard swaps the Classic title and year for the expanded label while expanded.
+    mountClassicExpandedPosterCopy(node) {
+      const copy = node?.querySelector?.(".home-poster-copy");
+      if (this.layoutMode !== "classic" || !(copy instanceof HTMLElement) || copy.querySelector(".home-poster-expanded-copy")) {
+        return;
+      }
+      const item = this.getNodeHeroSource?.(node);
+      if (!item) {
+        return;
+      }
+      const { markup } = buildClassicExpandedPosterCopy(item, {
+        showImdbRatings: showHomeRatings(this.layoutPrefs?.homeImdbRatingsVisibility)
+      });
+      copy.insertAdjacentHTML("beforeend", markup);
+      copy.classList.add("has-expanded-copy");
+      const description = copy.querySelector(".home-poster-expanded-description");
+      if (!description || !this.layoutPrefs?.heroDescriptionAutoScrollEnabled) {
+        return;
+      }
+      this.classicExpandedDescriptionScroller ||= createHeroDescriptionAutoScroller({
+        isPaused: () => this.pauseOverlayVisible === true
+      });
+      requestAnimationFrame(() => {
+        if (description.isConnected && node.classList.contains("is-expanded")) {
+          this.classicExpandedDescriptionScroller.apply(description, true);
+        }
+      });
+    },
+    removeClassicExpandedPosterCopy(node) {
+      const copy = node?.querySelector?.(".home-poster-copy");
+      const expandedCopy = copy?.querySelector?.(".home-poster-expanded-copy");
+      if (!expandedCopy) {
+        return;
+      }
+      this.classicExpandedDescriptionScroller?.stop?.();
+      expandedCopy.remove();
+      copy.classList.remove("has-expanded-copy");
+    },
     getExpandedPosterWidth(node) {
+      if (this.layoutMode === "classic") {
+        // Classic expands to a 16:9 backdrop of the poster's height.
+        return Math.round((Number(node?.querySelector?.(".home-poster-frame")?.offsetHeight || 0) * 16) / 9);
+      }
       if (!node?.classList?.contains("is-landscape")) {
         const shell = this.container?.querySelector(".home-screen-shell");
         const metrics = shell ? this.getCachedModernPortraitPosterMetrics(shell) : null;
@@ -875,7 +922,7 @@ export function createHomeScreenMethods13() {
       }
     },
     prefetchFocusedPosterTrailer(node) {
-      if (!this.isModernPosterNode(node) || this.isCollectionFolderNode(node)) {
+      if (!this.isExpandablePosterNode(node) || this.isCollectionFolderNode(node)) {
         return Promise.resolve(null);
       }
       const flowKey = this.getFocusedPosterFlowKey(node);

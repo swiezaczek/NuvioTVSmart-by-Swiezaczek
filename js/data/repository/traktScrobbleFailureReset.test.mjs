@@ -40,7 +40,7 @@ test("TraktScrobbleService.cancel() resets consecutiveFailures so a new playback
     contentId: "tt28535715",
     contentType: "movie",
     imdbId: "tt28535715",
-    title: "Whalefall",
+    title: "Sample Movie",
     progressPercent: 50
   };
 

@@ -314,6 +314,7 @@ export const PlayerController = {
   appliedAvPlayExternalSubtitleDelayKey: "",
   avplayTickTimer: null,
   avplayReady: false,
+  avplayPlaybackStarted: false,
   avplayEnded: false,
   avplayCurrentTimeMs: 0,
   avplayDurationMs: 0,

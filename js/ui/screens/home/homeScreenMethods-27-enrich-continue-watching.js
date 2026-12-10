@@ -6,6 +6,7 @@ import {
 } from "./continueWatchingSeriesIdentity.js";
 import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 import * as internals from "./homeScreenContext.js";
+import { isLiveContinueWatchingItem } from "./liveContinueWatching.js";
 
 const CW_IMMEDIATE_ENRICH_COUNT = 12;
 const CW_FULL_TIER_ENRICH_LIMIT = 50;
@@ -293,7 +294,10 @@ export function createHomeScreenMethods27() {
         ...nextUpItems.filter((item) => !inProgressSeriesIds.has(String(item?.contentId || "").trim()))
       ];
 
-      return sortContinueWatchingItemsForDisplay(combinedItems, this.layoutPrefs?.continueWatchingSortMode).slice(0, CW_MAX_VISIBLE_ITEMS);
+      return sortContinueWatchingItemsForDisplay(
+        combinedItems.filter((item) => !isLiveContinueWatchingItem(item)),
+        this.layoutPrefs?.continueWatchingSortMode
+      ).slice(0, CW_MAX_VISIBLE_ITEMS);
     },
     ensureContinueWatchingHeroEpisodeRating(hero = this.heroItem) {
       if (!hero || hero.heroSource !== "continueWatching") {

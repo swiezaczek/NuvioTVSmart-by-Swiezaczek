@@ -6,6 +6,7 @@ import { ProfileManager } from "../../../core/profile/profileManager.js";
 import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 import * as internals from "./homeScreenContext.js";
 import { NoNextUpSeedStore, earliestUpcomingReleaseMs, isNoNextUpStillConfirmed, noNextUpRecheckAt } from "./continueWatchingStability.js";
+import { isLiveContinueWatchingItem } from "./liveContinueWatching.js";
 
 const CW_IMMEDIATE_ENRICH_COUNT = 12;
 const CW_BACKGROUND_ENRICH_QUIET_MS = 1500;
@@ -108,7 +109,12 @@ export function createHomeScreenMethods26() {
       const dismissedNextUpKeys = new Set(ContinueWatchingPreferences.getDismissedNextUpKeys());
       const activeCandidates = resolvedCandidates.filter((entry) => {
         const contentId = String(entry?.contentId || "").trim();
-        return contentId && !dismissedNextUpKeys.has(contentId) && !watchProgressRepository.isHiddenForContinueWatching?.(contentId);
+        return (
+          contentId &&
+          !isLiveContinueWatchingItem(entry) &&
+          !dismissedNextUpKeys.has(contentId) &&
+          !watchProgressRepository.isHiddenForContinueWatching?.(contentId)
+        );
       });
       if (!activeCandidates.length) {
         return [];

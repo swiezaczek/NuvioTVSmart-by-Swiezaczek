@@ -12,6 +12,7 @@ export function createMetaDetailsScreenMethods06() {
     TMDB_API_KEY,
     TMDB_BASE_URL,
     isSeriesDetailMeta,
+    isSeriesLikeType,
     resolveMetaTmdbId,
     extractCast,
     mergeGenreLists,
@@ -162,7 +163,7 @@ export function createMetaDetailsScreenMethods06() {
       if (!name) {
         return null;
       }
-      const type = contentType === "series" || contentType === "tv" ? "tv" : "movie";
+      const type = isSeriesLikeType(contentType) ? "tv" : "movie";
       const releaseYear = String(meta?.releaseInfo || "").match(/\b(19|20)\d{2}\b/)?.[0] || "";
       const yearParam = releaseYear
         ? type === "tv"
@@ -184,7 +185,7 @@ export function createMetaDetailsScreenMethods06() {
         return [];
       }
       const contentType = String(meta?.type || this.params?.itemType || "movie").toLowerCase();
-      const normalizedType = contentType === "tv" ? "series" : contentType;
+      const normalizedType = isSeriesLikeType(contentType) ? "series" : contentType;
       let tmdbId = await TmdbService.ensureTmdbId(meta?.id, normalizedType);
       if (!tmdbId) {
         tmdbId = await this.searchTmdbIdByTitle(meta, normalizedType);
@@ -203,6 +204,10 @@ export function createMetaDetailsScreenMethods06() {
     async fetchSeriesRatingsBySeason(meta, episodes = this.episodes) {
       try {
         if (!meta?.id || !episodes?.length) {
+          return {};
+        }
+        // Anime has no TMDB/IMDb episode ratings (Android).
+        if (String(meta?.type || "").trim().toLowerCase() === "anime") {
           return {};
         }
         const knownTmdbId = resolveMetaTmdbId(meta, this.params);

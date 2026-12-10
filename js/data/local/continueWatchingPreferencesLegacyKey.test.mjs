@@ -45,11 +45,9 @@ test("ContinueWatchingPreferences normalizes legacy contentId|season|episode dis
     "tt34675596"
   ]);
 
-  ContinueWatchingPreferences.replaceDismissedNextUpKeys(
-    ["tt9999999|3|1", "tt9999999|3|2"],
-    "1",
-    { silentSync: true }
-  );
+  ContinueWatchingPreferences.replaceDismissedNextUpKeys(["tt9999999|3|1", "tt9999999|3|2"], "1", {
+    silentSync: true
+  });
   assert.deepEqual(ContinueWatchingPreferences.getDismissedNextUpKeys("1"), ["tt9999999"]);
 
   ContinueWatchingPreferences.removeDismissedNextUpKeysForContent("tt9999999|3|1", "1");

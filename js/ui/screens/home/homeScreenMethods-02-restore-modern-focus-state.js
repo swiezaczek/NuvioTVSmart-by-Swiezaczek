@@ -117,18 +117,6 @@ export function createHomeScreenMethods02() {
       }
 
       this.setFocusedNode(target);
-      if (typeof this.getModernTrackAlignedScrollTarget === "function") {
-        const aligned = this.getModernTrackAlignedScrollTarget(target);
-        const savedTrackScroll = Number(focusState.trackStates?.[focusState.rowKey] || 0);
-        if (
-          aligned?.container &&
-          ((Number(aligned.container.scrollLeft || 0) === 0 && Number(aligned.value || 0) > 1) ||
-            (!(savedTrackScroll > 0) && Math.abs(Number(aligned.container.scrollLeft || 0) - Number(aligned.value || 0)) > 1))
-        ) {
-          this.cancelScrollAnimation?.(aligned.container, "x");
-          aligned.container.scrollLeft = Math.round(Number(aligned.value || 0));
-        }
-      }
       this.syncFocusedCollectionCardState();
       this.lastMainFocus = target;
       this.rememberMainRowFocus(target);
