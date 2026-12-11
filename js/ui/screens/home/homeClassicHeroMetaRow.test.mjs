@@ -9,7 +9,8 @@ globalThis.localStorage = {
 };
 globalThis.window ||= { addEventListener() {}, removeEventListener() {} };
 
-const { buildHeroDisplayModel, renderMetaTokens } = await import("./homeScreenHelpers-11-build-hero-display-model.js");
+const { buildHeroDisplayModel, renderMetaTokens } =
+  await import("./homeScreenHelpers-11-build-hero-display-model.js");
 
 const prefs = { homeImdbRatingsVisibility: "both", detailImdbRatingsVisibility: "both" };
 const hero = {
@@ -36,4 +37,24 @@ test("without badges IMDb stays in the first row", () => {
   const display = buildHeroDisplayModel({ ...hero, ageRating: "", status: "" }, "classic", prefs);
   assert.deepEqual(display.metaSecondary, []);
   assert.equal(display.metaPrimary.at(-1).imdb, "8.4");
+});
+
+test("Modern hero displays up to two genres in metaPrimary", () => {
+  const display = buildHeroDisplayModel(
+    { ...hero, genres: ["Action", "Comedy", "Adventure"] },
+    "modern",
+    prefs
+  );
+  assert.ok(display.metaPrimary.includes("Action, Comedy"));
+  const cwDisplay = buildHeroDisplayModel(
+    {
+      ...hero,
+      heroSource: "continueWatching",
+      episodeCode: "S1E2",
+      genres: ["Horror", "Comedy", "Fantasy"]
+    },
+    "modern",
+    prefs
+  );
+  assert.ok(cwDisplay.metaPrimary.includes("Horror, Comedy"));
 });

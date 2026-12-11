@@ -220,6 +220,7 @@ export function buildHeroDisplayModel(hero, layoutMode, layoutPrefs = null) {
         ? continueWatchingRating(hero, prefs?.detailImdbRatingsVisibility)
         : resolveImdbRating(hero);
   const genres = Array.isArray(hero?.genres) ? hero.genres.filter(Boolean).slice(0, 3).map(localizedGenreLabel) : [];
+  const modernGenreLabel = genres.slice(0, 2).join(", ");
   const typeLabel = formatContentTypeLabel(hero?.type || hero?.apiType || "movie", "movie");
   const isContinueWatchingHero = hero?.heroSource === "continueWatching";
   const metaPrimary = [];
@@ -229,13 +230,13 @@ export function buildHeroDisplayModel(hero, layoutMode, layoutPrefs = null) {
   if (layoutMode === "modern") {
     if (isContinueWatchingHero) {
       const episodeLabel = [hero?.episodeCode, hero?.episodeTitle].filter(Boolean).join(" · ");
-      metaPrimary.push(episodeLabel || typeLabel, genres[0], year);
+      metaPrimary.push(episodeLabel || typeLabel, modernGenreLabel, year);
       metaSecondary.push(String(hero?.progressStatus || "").toUpperCase());
       if (imdb) {
         metaSecondary.push({ imdb });
       }
     } else {
-      metaPrimary.push(typeLabel, genres[0], formatRuntimeText(hero), year);
+      metaPrimary.push(typeLabel, modernGenreLabel, formatRuntimeText(hero), year);
       if (imdb) {
         metaSecondary.push({ imdb });
       }
