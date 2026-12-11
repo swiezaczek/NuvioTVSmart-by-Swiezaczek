@@ -94,6 +94,7 @@ export function createHomeScreenMethods30() {
         this.continueWatchingReleaseTimer = null;
       }
       this._trackPaginationInFlight?.clear();
+      this._trackPaginationInFlightTokens?.clear();
       this.cancelScheduledRender();
       this.cancelModernCameraFollow({ stopAnimations: true });
       this.cancelAllScrollAnimations?.();

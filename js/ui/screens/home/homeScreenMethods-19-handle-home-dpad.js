@@ -134,8 +134,11 @@ export function createHomeScreenMethods19() {
         const sidebarFallback =
           getLegacySidebarSelectedNode(this.container) || getModernSidebarSelectedNode(this.container) || nav.sidebar[0] || null;
         if (this.layoutPrefs?.modernSidebar && !this.sidebarExpanded) {
+          if (!sidebarFallback) {
+            return true;
+          }
           this.lastMainFocus = current;
-          return this.openSidebar();
+          return this.openSidebar() || true;
         }
         return this.focusNode(current, sidebarFallback, direction, inputMeta) || true;
       }
@@ -143,8 +146,14 @@ export function createHomeScreenMethods19() {
       if (direction === "right") {
         if (this.getNodeRowKey(current) === "continue_watching") {
           this.ensureContinueWatchingRenderAhead(current, { force: !rowNodes[col + 1] });
+        } else if (this.layoutMode === "modern" && !rowNodes[col + 1]) {
+          const track = current.closest?.(".home-track") || null;
+          this._trackScrollHandlers?.get?.(track)?.ensureBufferedAhead?.();
         }
-        const target = rowNodes[col + 1] || null;
+        const liveRow = Number(current.dataset.navRow ?? row);
+        const liveCol = Number(current.dataset.navCol ?? col);
+        const liveRowNodes = this.navModel?.rows?.[liveRow] || rowNodes;
+        const target = liveRowNodes[liveCol + 1] || null;
         return this.focusNode(current, target, direction, inputMeta) || true;
       }
 
@@ -308,6 +317,8 @@ export function createHomeScreenMethods19() {
             event.stopPropagation?.();
             return;
           }
+          main.__nuvioLastProgrammaticScrollAt = 0;
+          main.__nuvioLastProgrammaticScrollTop = Number.NaN;
           this.hasExternalViewportScrollSinceFocus = true;
           this.cancelPendingHeroFocus();
           this.cancelFocusedPosterFlow();
@@ -402,7 +413,15 @@ export function createHomeScreenMethods19() {
             lastInputAt > 0 &&
             Date.now() - lastInputAt < HOME_BOUNDED_HYDRATION_PACE_QUIET_MS
           );
-          if (withinPaceWindow || Boolean(this.isModernHydrationScrollActive?.())) {
+          const lastProgrammaticAt = Number(this.boundHomeViewport?.__nuvioLastProgrammaticScrollAt || 0);
+          const programmaticElapsedMs = lastProgrammaticAt > 0 ? Date.now() - lastProgrammaticAt : Infinity;
+          const lastProgrammaticTop = this.boundHomeViewport?.__nuvioLastProgrammaticScrollTop;
+          const isProgrammaticScroll =
+            programmaticElapsedMs < 120 ||
+            (programmaticElapsedMs < 600 &&
+              Number.isFinite(lastProgrammaticTop) &&
+              Math.abs(Number(this.boundHomeViewport?.scrollTop || 0) - lastProgrammaticTop) <= 2);
+          if (withinPaceWindow || isProgrammaticScroll || Boolean(this.isModernHydrationScrollActive?.())) {
             // Skip per-frame rAF & timer resets mid-spring during active input;
             // schedule once per quiet cycle so post-settle rows still hydrate.
             if (this.homeViewportSettleHydrationTimer) {

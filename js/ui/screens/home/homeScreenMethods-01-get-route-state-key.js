@@ -225,7 +225,10 @@ export function createHomeScreenMethods01() {
       }
 
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
+      const restoredScrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
+      viewport.__nuvioLastProgrammaticScrollAt = Date.now();
+      viewport.__nuvioLastProgrammaticScrollTop = restoredScrollTop;
+      viewport.scrollTop = restoredScrollTop;
       this.setFocusedNode(target, { suppressDelegatedFocus: true });
       if (this.layoutMode === "modern" && typeof this.getModernTrackAlignedScrollTarget === "function") {
         const aligned = this.getModernTrackAlignedScrollTarget(target);
@@ -234,7 +237,9 @@ export function createHomeScreenMethods01() {
           aligned.container.scrollLeft = Math.round(Number(aligned.value || 0));
         }
       }
-      viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
+      viewport.__nuvioLastProgrammaticScrollAt = Date.now();
+      viewport.__nuvioLastProgrammaticScrollTop = restoredScrollTop;
+      viewport.scrollTop = restoredScrollTop;
       this.lastMainFocus = target;
       this.rememberMainRowFocus(target);
       this.syncFocusedCollectionCardState();

@@ -24,17 +24,59 @@ export function createHomeScreenMethods06() {
       if (focusState.focusKind === "hero") {
         return this.heroItem || this.heroCandidates?.[0] || null;
       }
+      const identity = focusState.itemIdentity && typeof focusState.itemIdentity === "object" ? focusState.itemIdentity : null;
+      const targetId = String(identity?.itemId || "").trim();
+      const targetType = String(identity?.itemType || "")
+        .trim()
+        .toLowerCase();
       if (String(focusState.rowKey || "") === "continue_watching" || String(focusState.rowKey || "") === "upcoming_section") {
         const index = Math.max(0, Number(focusState.itemIndex || 0));
         const rows = partitionContinueWatchingRows(this.continueWatchingDisplay || [], this.layoutPrefs?.continueWatchingSortMode);
         const rowItems = String(focusState.rowKey || "") === "upcoming_section" ? rows.upcoming : rows.main;
-        return normalizeContinueWatchingItem(rowItems[index] || null);
+        const matched =
+          (targetId &&
+            rowItems.find((entry) => {
+              if (!entry) return false;
+              const entryId = String(entry.contentId || entry.id || "").trim();
+              if (entryId !== targetId) return false;
+              const entryType = String(entry.contentType || entry.type || "")
+                .trim()
+                .toLowerCase();
+              return !targetType || !entryType || entryType === targetType;
+            })) ||
+          (targetId && rowItems.find((entry) => String(entry?.contentId || entry?.id || "").trim() === targetId)) ||
+          rowItems[index] ||
+          null;
+        return normalizeContinueWatchingItem(matched);
       }
       const row =
         (this.rows || []).find((entry) => {
           return String(entry?.homeCatalogKey || buildModernRowKey(entry)) === String(focusState.rowKey || "");
         }) || null;
-      const item = row?.result?.data?.items?.[Math.max(0, Number(focusState.itemIndex || 0))] || null;
+      const items = Array.isArray(row?.result?.data?.items) ? row.result.data.items : [];
+      const encodedFolderMatch = targetType === "collection_folder" ? targetId.match(/^collection:([^:]+):(.+)$/i) : null;
+      const targetFolderId = String(encodedFolderMatch?.[2] || "").trim();
+      const matchItem = (candidate, strictType = false) => {
+        if (!candidate || !targetId) return false;
+        if (targetFolderId && row?.rowKind === "collection") {
+          const candidateFolderId = String(candidate.folderId || candidate.id || "").trim();
+          if (candidateFolderId === targetFolderId || String(candidate.id || "").trim() === targetId) {
+            return true;
+          }
+        }
+        const candidateId = String(candidate.id || candidate.contentId || "").trim();
+        if (candidateId !== targetId) return false;
+        if (!strictType || !targetType || targetType === "collection_folder") return true;
+        const candidateType = String(candidate.type || candidate.apiType || row?.type || "")
+          .trim()
+          .toLowerCase();
+        return !candidateType || candidateType === targetType;
+      };
+      const item =
+        (targetId && items.find((entry) => matchItem(entry, true))) ||
+        (targetId && items.find((entry) => matchItem(entry, false))) ||
+        items[Math.max(0, Number(focusState.itemIndex || 0))] ||
+        null;
       return normalizeHomeRowItem(row, item);
     },
     syncContinueWatchingHeroFromFocusedCard() {
@@ -54,9 +96,70 @@ export function createHomeScreenMethods06() {
       if (!Number.isFinite(index) || index < 0) {
         return null;
       }
-      return normalizeContinueWatchingItem(
-        this.continueWatchingRenderedItems?.[index] || this.continueWatchingDisplay?.[index] || this.continueWatching?.[index] || null
-      );
+      const targetId = String(node?.dataset?.itemId || "").trim();
+      const targetVideoId = String(node?.dataset?.videoId || "").trim();
+      const targetSeason = node?.dataset?.season != null && String(node.dataset.season) !== "" ? Number(node.dataset.season) : null;
+      const targetEpisode = node?.dataset?.episode != null && String(node.dataset.episode) !== "" ? Number(node.dataset.episode) : null;
+      const matchesCwItem = (candidate, strictEpisode = false) => {
+        if (!candidate) {
+          return false;
+        }
+        if (!targetId) {
+          return true;
+        }
+        const candidateId = String(candidate.contentId || candidate.id || "").trim();
+        if (candidateId !== targetId) {
+          return false;
+        }
+        if (!strictEpisode) {
+          return true;
+        }
+        if (targetVideoId && String(candidate.videoId || "").trim() && String(candidate.videoId || "").trim() !== targetVideoId) {
+          return false;
+        }
+        if (targetSeason != null && candidate.season != null && Number(candidate.season) !== targetSeason) {
+          return false;
+        }
+        if (targetEpisode != null && candidate.episode != null && Number(candidate.episode) !== targetEpisode) {
+          return false;
+        }
+        return true;
+      };
+      const indexedCandidate =
+        this.continueWatchingRenderedItems?.[index] || this.continueWatchingDisplay?.[index] || this.continueWatching?.[index] || null;
+      if (matchesCwItem(indexedCandidate, true)) {
+        return normalizeContinueWatchingItem(indexedCandidate);
+      }
+      const pools = [this.continueWatchingRenderedItems, this.continueWatchingDisplay, this.continueWatching];
+      if (targetId) {
+        for (const pool of pools) {
+          if (!Array.isArray(pool)) continue;
+          const strictMatch = pool.find((entry) => matchesCwItem(entry, true));
+          if (strictMatch) {
+            return normalizeContinueWatchingItem(strictMatch);
+          }
+        }
+        for (const pool of pools) {
+          if (!Array.isArray(pool)) continue;
+          const idMatch = pool.find((entry) => matchesCwItem(entry, false));
+          if (idMatch) {
+            return normalizeContinueWatchingItem(idMatch);
+          }
+        }
+        return normalizeContinueWatchingItem({
+          contentId: targetId,
+          id: targetId,
+          contentType: node.dataset.itemType || "movie",
+          title: node.dataset.itemTitle || "",
+          poster: node.dataset.posterSrc || "",
+          background: node.dataset.backdropSrc || "",
+          logo: node.dataset.logoSrc || "",
+          ...(targetVideoId ? { videoId: targetVideoId } : {}),
+          ...(targetSeason != null ? { season: targetSeason } : {}),
+          ...(targetEpisode != null ? { episode: targetEpisode } : {})
+        });
+      }
+      return normalizeContinueWatchingItem(indexedCandidate);
     },
     getContinueWatchingMenuItem() {
       const menu = this.continueWatchingMenu;
@@ -256,7 +359,10 @@ export function createHomeScreenMethods06() {
         }
       });
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(state.mainScrollTop || 0)));
+      const restoredTop = Math.max(0, Math.min(maxScrollTop, Number(state.mainScrollTop || 0)));
+      viewport.__nuvioLastProgrammaticScrollAt = Date.now();
+      viewport.__nuvioLastProgrammaticScrollTop = restoredTop;
+      viewport.scrollTop = restoredTop;
       return true;
     },
     scheduleHoldMenuScrollRestore() {

@@ -28,20 +28,21 @@ export function createFolderDetailScreenMethods04() {
         return;
       }
       const chunkSize = Math.max(1, Number(HomeScreen.getRowItemLimit?.call(this) || 15));
-      const appendItemsToTrack = (itemsToAppend = [], startIndex = 0) => {
+      const appendItemsToTrack = (itemsToAppend = [], startIndex = 0, targetRowIndex = rowIndex, targetRowData = rowData) => {
         if (!itemsToAppend.length || !track?.isConnected) {
           return false;
         }
+        const resolvedRowIndex = targetRowIndex >= 0 ? targetRowIndex : Math.max(0, rowIndex);
         const modernLandscapePostersEnabled = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
         const posterSettings = LayoutPreferences?.get?.();
         const newMarkup = itemsToAppend
           .map((item, index) =>
             createPosterCardMarkup(
               item,
-              rowIndex,
+              resolvedRowIndex,
               startIndex + index,
-              rowData.type || "movie",
-              rowData,
+              targetRowData.type || "movie",
+              targetRowData,
               false,
               "modern",
               false,
@@ -61,10 +62,14 @@ export function createFolderDetailScreenMethods04() {
           registerHomeDomNodes(appendedCards);
         }
         const navigationRowIndex = (this.navModel?.rows || []).findIndex((rowNodes) => rowNodes[0]?.closest?.(".home-track") === track);
+        const navStartCol =
+          navigationRowIndex >= 0 && Array.isArray(this.navModel?.rows?.[navigationRowIndex])
+            ? this.navModel.rows[navigationRowIndex].length
+            : startIndex;
         appendedCards.forEach((card, index) => {
           card.dataset.navZone = "main";
           card.dataset.navRow = String(Math.max(0, navigationRowIndex));
-          card.dataset.navCol = String(startIndex + index);
+          card.dataset.navCol = String(navStartCol + index);
           card.dataset.navRowKey = String(rowKey || "");
         });
         track.appendChild(fragment);
@@ -134,18 +139,34 @@ export function createFolderDetailScreenMethods04() {
         if (!this.useHomeFollowLayout) {
           this.rebuildAllTab();
         }
-        if (rowData?.result?.data) {
-          rowData.result.data.items = merged;
-          rowData.result.data.hasMore = hasMore;
-          rowData.result.data.supportsSkip = result.supportsSkip !== false;
-          rowData.result.data.skipStep = Number(result.skipStep || tab.skipStep || 100);
-          rowData.result.data.currentPage = Number(result.page || nextPage);
-          rowData.result.data.nextSkip = Number.isFinite(Number(result.nextSkip))
-            ? Math.max(0, Math.trunc(Number(result.nextSkip)))
-            : Number(tab.nextSkip || 0);
+        const liveRowIndex = (this.rows || []).findIndex((row) => String(row?.homeCatalogKey || "") === String(rowKey || ""));
+        const liveRowData = liveRowIndex >= 0 ? this.rows[liveRowIndex] : rowData;
+        const resolvedNextSkip = Number.isFinite(Number(result.nextSkip))
+          ? Math.max(0, Math.trunc(Number(result.nextSkip)))
+          : Number(tab.nextSkip || 0);
+        const syncRowPayload = (targetRow) => {
+          if (!targetRow?.result?.data) {
+            return;
+          }
+          targetRow.result.data.items = merged;
+          targetRow.result.data.hasMore = hasMore;
+          targetRow.result.data.supportsSkip = result.supportsSkip !== false;
+          targetRow.result.data.skipStep = Number(result.skipStep || tab.skipStep || 100);
+          targetRow.result.data.currentPage = Number(result.page || nextPage);
+          targetRow.result.data.nextSkip = resolvedNextSkip;
+        };
+        syncRowPayload(rowData);
+        if (liveRowData && liveRowData !== rowData) {
+          syncRowPayload(liveRowData);
         }
         if (incoming.length && track?.isConnected) {
-          appendItemsToTrack(incoming.slice(0, chunkSize), existing.length);
+          const liveTotalVisible =
+            typeof track.querySelectorAll === "function"
+              ? track.querySelectorAll(".home-content-card:not(.home-poster-card-loading)").length
+              : existing.length;
+          if (liveTotalVisible < merged.length) {
+            appendItemsToTrack(merged.slice(liveTotalVisible, liveTotalVisible + chunkSize), liveTotalVisible, liveRowIndex, liveRowData);
+          }
           this.heroCandidates = [this.heroItem, ...(this.rows || []).flatMap((row) => row?.result?.data?.items || [])].filter(
             (item) => item?.id
           );

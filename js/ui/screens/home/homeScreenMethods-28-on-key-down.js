@@ -64,7 +64,6 @@ export function createHomeScreenMethods28() {
       const directionalNavigation = this.layoutMode === "modern" && isDirectionalKeyCode(code);
       let navigationBefore = null;
       if (directionalNavigation) {
-        this.cancelFocusedPosterFlow();
         navigationBefore = {
           node: this.getCurrentFocusedNode(),
           heroIndex: this.heroIndex,
@@ -84,6 +83,9 @@ export function createHomeScreenMethods28() {
           Boolean(this.sidebarExpanded) !== navigationBefore.sidebarExpanded ||
           Boolean(this.modernVerticalFastScrollState) !== navigationBefore.verticalFastScroll)
       ) {
+        if (this.getCurrentFocusedNode() === navigationBefore.node) {
+          this.cancelFocusedPosterFlow();
+        }
         this.pauseActiveTrailerLayersForNavigation();
       }
       if (handledNavigation) {
@@ -259,10 +261,14 @@ export function createHomeScreenMethods28() {
       const appendedCards = Array.from(fragment.querySelectorAll(".home-content-card.focusable"));
       registerHomeDomNodes(appendedCards);
       const navigationRowIndex = (this.navModel?.rows || []).findIndex((rowNodes) => rowNodes[0]?.closest?.(".home-track") === track);
+      const navStartCol =
+        navigationRowIndex >= 0 && Array.isArray(this.navModel?.rows?.[navigationRowIndex])
+          ? this.navModel.rows[navigationRowIndex].length
+          : startIndex;
       appendedCards.forEach((card, index) => {
         card.dataset.navZone = "main";
         card.dataset.navRow = String(Math.max(0, navigationRowIndex));
-        card.dataset.navCol = String(startIndex + index);
+        card.dataset.navCol = String(navStartCol + index);
         card.dataset.navRowKey = rowKey;
       });
       track.appendChild(fragment);

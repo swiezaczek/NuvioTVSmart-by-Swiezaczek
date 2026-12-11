@@ -79,6 +79,7 @@ export function renderModernHomeLayout({
   // last markup; mountedRowMarkups: row key to the markup now in the DOM.
   rowMarkupCache = null,
   mountedRowMarkups = null,
+  mountedRowItemCounts = null,
   escapeHtml,
   escapeAttribute
 } = {}) {
@@ -121,13 +122,18 @@ export function renderModernHomeLayout({
     }
 
     const maxItems = Math.max(1, Number(rowItemLimit || 15));
+    const mountedItemLimit = Number(mountedRowItemCounts?.get?.(rowKey) || 0);
+    const trailingFocusBuffer = Math.max(
+      4,
+      Number(MODERN_HOME_CONSTANTS?.trackPaginationLoadAheadItems || 4) * 2
+    );
     const focusedItemLimit =
-      focusedRowKey === rowKey && Number.isFinite(focusedItemIndex)
-        ? Math.max(0, Number(focusedItemIndex)) + 1
+      focusedRowKey === rowKey && Number.isFinite(focusedItemIndex) && focusedItemIndex >= 0
+        ? Math.max(0, Number(focusedItemIndex)) + 1 + trailingFocusBuffer
         : 0;
     const visibleItems = isCollectionRow
       ? rowItems
-      : rowItems.slice(0, Math.max(maxItems, focusedItemLimit));
+      : rowItems.slice(0, Math.max(maxItems, mountedItemLimit, focusedItemLimit));
     const rowTitle = isCollectionRow
       ? String(rowData.collectionTitle || rowData.collection?.title || "Collection")
       : formatCatalogRowTitle(

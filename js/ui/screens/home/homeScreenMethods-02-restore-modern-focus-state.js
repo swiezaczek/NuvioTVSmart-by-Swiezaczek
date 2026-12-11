@@ -79,6 +79,18 @@ function getContainerMaxScroll(container, axis) {
     : Math.max(0, Number(container.scrollWidth || 0) - Number(container.clientWidth || 0));
 }
 
+export function writeProgrammaticScrollPosition(container, axis, value) {
+  if (!container) {
+    return;
+  }
+  const property = axis === "y" ? "scrollTop" : "scrollLeft";
+  if (axis === "y") {
+    container.__nuvioLastProgrammaticScrollAt = Date.now();
+    container.__nuvioLastProgrammaticScrollTop = Number(value || 0);
+  }
+  container[property] = value;
+}
+
 export function createHomeScreenMethods02() {
   const { MODERN_HOME_CONSTANTS, findHomeFocusIdentityMatch, MODERN_CAMERA_PAN_EASING } = internals;
 
@@ -101,7 +113,7 @@ export function createHomeScreenMethods02() {
       });
 
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      viewport.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
+      writeProgrammaticScrollPosition(viewport, "y", Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0))));
 
       const targetNodes = this.getNavigationRowNodes(focusState.rowKey);
       if (this.isRestoringFocusFromBack && focusState.rowKey && !targetNodes.length) {
@@ -147,7 +159,7 @@ export function createHomeScreenMethods02() {
       });
 
       const maxScrollTop = Math.max(0, main.scrollHeight - main.clientHeight);
-      main.scrollTop = Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0)));
+      writeProgrammaticScrollPosition(main, "y", Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0))));
 
       let target = null;
       if (focusState.focusKind === "hero") {
@@ -268,13 +280,13 @@ export function createHomeScreenMethods02() {
       if (immediateScroll && !constrainedVerticalTween) {
         // Camera-follow callers must honor the same immediate policy as focus moves.
         this.cancelScrollAnimation(container, axis);
-        container[property] = nextValue;
+        writeProgrammaticScrollPosition(container, axis, nextValue);
         return;
       }
       const startValue = Number(container[property] || 0);
       if (Math.abs(startValue - nextValue) <= 1) {
         this.cancelScrollAnimation(container, axis);
-        container[property] = nextValue;
+        writeProgrammaticScrollPosition(container, axis, nextValue);
         return;
       }
       const prefersReducedMotion = getPrefersReducedMotion();
@@ -290,7 +302,7 @@ export function createHomeScreenMethods02() {
       }
       if (prefersReducedMotion || effectiveDuration <= 0) {
         this.cancelScrollAnimation(container, axis);
-        container[property] = nextValue;
+        writeProgrammaticScrollPosition(container, axis, nextValue);
         return;
       }
 
@@ -315,7 +327,7 @@ export function createHomeScreenMethods02() {
         const progress = Math.min(1, (now - startTime) / effectiveDuration);
         const nextRounded = Math.round(startValue + (nextValue - startValue) * easing(progress));
         if (nextRounded !== lastWrittenPosition) {
-          container[property] = nextRounded;
+          writeProgrammaticScrollPosition(container, axis, nextRounded);
           lastWrittenPosition = nextRounded;
         }
         if (progress < 1) {
@@ -370,7 +382,7 @@ export function createHomeScreenMethods02() {
       const prefersReducedMotion = getPrefersReducedMotion();
       if (prefersReducedMotion) {
         this.cancelScrollAnimation(container, axis);
-        container[property] = nextValue;
+        writeProgrammaticScrollPosition(container, axis, nextValue);
         return;
       }
 
@@ -451,8 +463,11 @@ export function createHomeScreenMethods02() {
         // inside rAF after IntersectionObserver unparks an incoming row.
         if (Math.abs(state.velocity) <= state.velocityEpsilon && Math.abs(targetPos - nextRounded) <= state.precision) {
           if (state.lastWrittenPosition !== targetPos) {
-            container[property] = targetPos;
+            writeProgrammaticScrollPosition(container, axis, targetPos);
             state.lastWrittenPosition = targetPos;
+          } else if (axis === "y") {
+            container.__nuvioLastProgrammaticScrollAt = Date.now();
+            container.__nuvioLastProgrammaticScrollTop = Number(targetPos || 0);
           }
           existing[key] = null;
           springMap.set(container, existing);
@@ -462,7 +477,7 @@ export function createHomeScreenMethods02() {
         }
 
         if (nextRounded !== state.lastWrittenPosition) {
-          container[property] = nextRounded;
+          writeProgrammaticScrollPosition(container, axis, nextRounded);
           state.lastWrittenPosition = nextRounded;
         }
 

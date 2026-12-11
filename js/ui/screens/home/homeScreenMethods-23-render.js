@@ -134,13 +134,20 @@ export function createHomeScreenMethods23() {
           : String(focusState?.rowKey || "") === "upcoming_section"
             ? continueWatchingRows.main.length + Math.max(0, Number(focusState?.itemIndex || 0))
             : -1;
+      const mountedContinueWatchingCount = canUpdateInPlace
+        ? Number(this.navModel?.rowNodesByRowKey?.get?.("continue_watching")?.length || 0)
+        : 0;
       const continueWatchingRenderLimit = !continueWatchingEnabled
         ? 0
         : splitUpcomingEnabled
           ? continueWatchingRows.main.length
           : Math.min(
               Number(this.continueWatchingDisplay?.length || 0),
-              Math.max(this.getContinueWatchingRenderBatchSize(), continueWatchingFocusIndex >= 0 ? continueWatchingFocusIndex + 1 : 0)
+              Math.max(
+                this.getContinueWatchingRenderBatchSize(),
+                mountedContinueWatchingCount,
+                continueWatchingFocusIndex >= 0 ? continueWatchingFocusIndex + 1 + 4 : 0
+              )
             );
       const focusedPosterFlowConfig = this.getFocusedPosterFlowConfig(this.layoutPrefs || {});
       const expandFocusedPoster =
@@ -181,6 +188,15 @@ export function createHomeScreenMethods23() {
         mainContentMarkup = renderHomeLoadingState();
         this.catalogSeeAllMap = new Map();
       } else if (this.layoutMode === "modern") {
+        let mountedRowItemCounts = null;
+        if (canUpdateInPlace && this.navModel?.rowNodesByRowKey?.size) {
+          mountedRowItemCounts = new Map();
+          this.navModel.rowNodesByRowKey.forEach((nodes, key) => {
+            if (Array.isArray(nodes) && nodes.length) {
+              mountedRowItemCounts.set(key, nodes.length);
+            }
+          });
+        }
         modernLayoutPayload = renderModernHomeLayout({
           rows: this.rows,
           heroItem,
@@ -211,6 +227,7 @@ export function createHomeScreenMethods23() {
           watchedTitleIds: this.watchedTitleIds,
           rowMarkupCache: (this.rowMarkupCache = this.rowMarkupCache || new WeakMap()),
           mountedRowMarkups: canUpdateInPlace ? this.renderedRowMarkups : null,
+          mountedRowItemCounts,
           escapeHtml,
           escapeAttribute
         });

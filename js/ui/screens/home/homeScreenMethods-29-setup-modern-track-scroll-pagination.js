@@ -44,7 +44,13 @@ export function createHomeScreenMethods29() {
         };
         const runPagination = ({ assumeNearEnd = false } = {}) => {
           if (this._trackPaginationInFlight?.has(rowKey)) {
-            return;
+            const inFlightToken = this._trackPaginationInFlightTokens?.get?.(rowKey);
+            if (inFlightToken !== undefined && inFlightToken !== this.homeLoadToken) {
+              this._trackPaginationInFlight.delete(rowKey);
+              this._trackPaginationInFlightTokens?.delete?.(rowKey);
+            } else {
+              return;
+            }
           }
           const cards = track.querySelectorAll(".home-content-card:not(.home-poster-card-loading)");
           const totalVisible = cards.length;
@@ -63,7 +69,8 @@ export function createHomeScreenMethods29() {
             }
           }
           // Find row data with hasMore
-          const rowData = (this.rows || []).find((row) => buildModernRowKey(row) === rowKey);
+          const findRowData = () => (this.rows || []).find((row) => String(row?.homeCatalogKey || buildModernRowKey(row)) === rowKey);
+          const rowData = findRowData();
           const rowResult = rowData?.result;
           if (!rowResult || rowResult.status !== "success") {
             return;
@@ -75,20 +82,22 @@ export function createHomeScreenMethods29() {
           const showPosterLabels = posterLabelsEnabledForLayout(layoutPrefs, "modern");
           const preferLandscape = Boolean(layoutPrefs.modernLandscapePostersEnabled);
           const chunkSize = Math.max(1, Number(this.getRowItemLimit?.() || HOME_MAX_ITEMS_PER_ROW_DEFAULT));
-          const appendItemsToTrack = (itemsToAppend = [], startIndex = 0) => {
+          const appendItemsToTrack = (itemsToAppend = [], startIndex = 0, targetRowData = rowData) => {
             if (!itemsToAppend.length || !track.isConnected || this._trackScrollHandlers?.get(track) !== handler) {
               return false;
             }
+            const liveRowIndex = (this.rows || []).indexOf(targetRowData);
+            const resolvedRowIndex = liveRowIndex >= 0 ? liveRowIndex : Math.max(0, rowIndex);
             // Read the poster preferences once per appended chunk, not per card.
             const posterSettings = LayoutPreferences.get();
             const newMarkup = itemsToAppend
               .map((item, i) =>
                 createPosterCardMarkup(
                   item,
-                  rowIndex,
+                  resolvedRowIndex,
                   startIndex + i,
-                  rowData.type || "movie",
-                  rowData,
+                  targetRowData.type || "movie",
+                  targetRowData,
                   showPosterLabels,
                   "modern",
                   false,
@@ -106,10 +115,14 @@ export function createHomeScreenMethods29() {
             const appendedCards = Array.from(frag.querySelectorAll(".home-content-card.focusable"));
             registerHomeDomNodes(appendedCards);
             const navigationRowIndex = (this.navModel?.rows || []).findIndex((rowNodes) => rowNodes[0]?.closest?.(".home-track") === track);
+            const navStartCol =
+              navigationRowIndex >= 0 && Array.isArray(this.navModel?.rows?.[navigationRowIndex])
+                ? this.navModel.rows[navigationRowIndex].length
+                : startIndex;
             appendedCards.forEach((card, index) => {
               card.dataset.navZone = "main";
               card.dataset.navRow = String(Math.max(0, navigationRowIndex));
-              card.dataset.navCol = String(startIndex + index);
+              card.dataset.navCol = String(navStartCol + index);
               card.dataset.navRowKey = rowKey;
             });
             track.appendChild(frag);
@@ -138,8 +151,10 @@ export function createHomeScreenMethods29() {
           const skip =
             Number.isFinite(storedNextSkip) && storedNextSkip > currentItems.length ? Math.trunc(storedNextSkip) : currentItems.length;
           this._trackPaginationInFlight = this._trackPaginationInFlight || new Set();
-          this._trackPaginationInFlight.add(rowKey);
+          this._trackPaginationInFlightTokens = this._trackPaginationInFlightTokens || new Map();
           const token = this.homeLoadToken;
+          this._trackPaginationInFlight.add(rowKey);
+          this._trackPaginationInFlightTokens.set(rowKey, token);
           let shouldRequestAnotherPage = false;
           catalogRepository
             .getCatalog({
@@ -157,7 +172,7 @@ export function createHomeScreenMethods29() {
               if (token !== this.homeLoadToken || result?.status !== "success") {
                 return;
               }
-              const liveRowData = (this.rows || []).find((candidate) => buildModernRowKey(candidate) === rowKey) || rowData;
+              const liveRowData = findRowData() || rowData;
               const liveRowPayload = liveRowData?.result?.data || rowPayload;
               const latestItems = Array.isArray(liveRowPayload?.items) ? liveRowPayload.items : currentItems;
               const incomingItems = Array.isArray(result.data?.items) ? result.data.items : [];
@@ -184,16 +199,19 @@ export function createHomeScreenMethods29() {
               const reportedNextSkip = Number(result.data?.nextSkip);
               const nextSkip =
                 Number.isFinite(reportedNextSkip) && reportedNextSkip > skip ? Math.trunc(reportedNextSkip) : skip + incomingItems.length;
-              const startIndex = latestItems.length;
+              const mergedItems = [...latestItems, ...newItems];
               // Update in-memory row data
               if (liveRowPayload) {
-                liveRowPayload.items = [...latestItems, ...newItems];
+                liveRowPayload.items = mergedItems;
                 liveRowPayload.supportsSkip = result.data?.supportsSkip !== false;
                 liveRowPayload.hasMore = liveRowPayload.supportsSkip && (result.data?.hasMore ?? newItems.length > 0);
                 liveRowPayload.currentPage = result.data?.currentPage ?? liveRowPayload.currentPage;
                 liveRowPayload.nextSkip = nextSkip;
               }
-              const didAppend = appendItemsToTrack(newItems.slice(0, chunkSize), startIndex);
+              const liveTotalVisible = track.querySelectorAll(".home-content-card:not(.home-poster-card-loading)").length;
+              const itemsToAppend =
+                liveTotalVisible < mergedItems.length ? mergedItems.slice(liveTotalVisible, liveTotalVisible + chunkSize) : [];
+              const didAppend = appendItemsToTrack(itemsToAppend, liveTotalVisible, liveRowData);
               if (didAppend) {
                 duplicatePageRetryCount = 0;
               } else if (liveRowPayload?.hasMore) {
@@ -206,8 +224,12 @@ export function createHomeScreenMethods29() {
               console.warn("Home track pagination failed for", rowKey, err);
             })
             .finally(() => {
-              if (token === this.homeLoadToken) {
+              const trackedToken = this._trackPaginationInFlightTokens?.get?.(rowKey);
+              if (trackedToken === undefined || trackedToken === token) {
                 this._trackPaginationInFlight?.delete(rowKey);
+                this._trackPaginationInFlightTokens?.delete?.(rowKey);
+              }
+              if (token === this.homeLoadToken) {
                 // A refresh can now keep the track mounted while replacing its
                 // handler. Let the current handler append from its live count.
                 if (!track.isConnected || this._trackScrollHandlers?.get(track) !== handler) {
@@ -289,6 +311,12 @@ export function createHomeScreenMethods29() {
               ? MODERN_HOME_CONSTANTS.trackPaginationPrefetchDwellConstrainedMs
               : MODERN_HOME_CONSTANTS.trackPaginationPrefetchDelayMs
           );
+        };
+        handler.ensureBufferedAhead = () => {
+          if (!track.isConnected || Router.getCurrent() !== "home") {
+            return;
+          }
+          runPagination({ assumeNearEnd: true });
         };
         handler.cancelPending = () => {
           if (scrollTimer) {

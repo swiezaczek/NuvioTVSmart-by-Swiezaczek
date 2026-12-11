@@ -17,11 +17,13 @@ export function createHomeScreenMethods10() {
       }
       const hero = this.getNodeHeroSource(node);
       if (!hero || !hero.id) {
+        this.cancelPendingHeroFocus();
         return;
       }
       const currentHeroIdentity = buildHeroIdentity(this.heroItem);
       const nextHeroIdentity = buildHeroIdentity(hero);
       if (currentHeroIdentity === nextHeroIdentity && !this.heroItem?.heroMetaEnriching && !shouldEnrichModernHero(hero)) {
+        this.cancelPendingHeroFocus();
         this.container?.querySelector(".home-modern-hero-card")?.classList.remove("is-hero-focus-pending");
         this.syncCollectionHeroMedia(hero);
         return;

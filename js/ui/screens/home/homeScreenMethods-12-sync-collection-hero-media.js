@@ -26,7 +26,13 @@ export function createHomeScreenMethods12() {
         }
         return;
       }
-      if (this.collectionHeroMediaKey === playbackKey && heroLayer.querySelector("video")) {
+      const existingVideo = heroLayer.querySelector("video");
+      if (
+        this.collectionHeroMediaKey === playbackKey &&
+        existingVideo &&
+        !existingVideo.__nuvioTrailerVideoDrop &&
+        !existingVideo.__nuvioTrailerStopped
+      ) {
         if (heroLayer.classList.contains("is-active")) {
           this.setHeroTrailerActive(true, heroMedia);
         }
@@ -219,14 +225,20 @@ export function createHomeScreenMethods12() {
       }
       container.innerHTML = "";
       container.classList.remove("is-active", "is-trailer-layer-idle-hidden");
+      container.__nuvioTrailerPaused = false;
       this.mountedHomeTrailerLayers?.delete(container);
+      if (container.classList?.contains?.("home-hero-trailer-layer")) {
+        this.collectionHeroMediaKey = "";
+      }
     },
     pauseTrailerLayer(container) {
       if (!container) {
         return;
       }
+      container.__nuvioTrailerPaused = true;
       const activeFrame = container.querySelector("iframe");
       if (activeFrame) {
+        activeFrame.__nuvioTrailerStopped = true;
         activeFrame.dataset.ambientTrailerPlaying = "false";
         try {
           activeFrame.contentWindow?.postMessage(
@@ -242,6 +254,11 @@ export function createHomeScreenMethods12() {
       }
       const activeVideo = container.querySelector("video");
       if (activeVideo) {
+        activeVideo.__nuvioTrailerStopped = true;
+        activeVideo.autoplay = false;
+        try {
+          activeVideo.removeAttribute?.("autoplay");
+        } catch (_) {}
         try {
           activeVideo.pause();
         } catch (_) {}
@@ -299,6 +316,15 @@ export function createHomeScreenMethods12() {
       layers?.forEach((layer) => {
         this.pauseTrailerLayer(layer);
         layer.classList.remove("is-active");
+        if (layer.querySelector?.("video") && !layer.querySelector?.("iframe")) {
+          if (layer.classList?.contains?.("home-hero-trailer-layer")) {
+            this.setHeroTrailerActive?.(false);
+          } else {
+            layer.closest?.(".home-poster-card")?.classList?.remove?.("is-trailer-active");
+          }
+          this.scheduleTrailerLayerCleanup(layer);
+          return;
+        }
         this.scheduleTrailerLayerHide(layer);
       });
     },
@@ -339,6 +365,18 @@ export function createHomeScreenMethods12() {
         this.homeTrailerLayerCleanupTimers.delete(container);
         this.clearTrailerLayer(container);
       };
+      // Direct <video> (DASH/HLS/MP4) trailers are never reused across focus moves
+      // and hold the TV's hardware MSE/PlusPlayer pipeline plus active range fetches.
+      // Only YouTube iframes need the multi-second deferred teardown window; release
+      // <video> layers right after the focus frame instead of carrying them through
+      // scrolling.
+      const hasMountedVideo = Boolean(container.querySelector?.("video"));
+      const hasMountedIframe = Boolean(container.querySelector?.("iframe"));
+      if (hasMountedVideo && !hasMountedIframe) {
+        cleanupState.timeoutId = setTimeout(cleanup, 0);
+        this.homeTrailerLayerCleanupTimers.set(container, cleanupState);
+        return;
+      }
       const isNavigationBusy = () => {
         const lastInputAt = Number(this.lastHomeInputAt || 0);
         if (lastInputAt > 0 && Date.now() - lastInputAt < TRAILER_CLEANUP_INPUT_QUIET_MS) {
@@ -391,7 +429,28 @@ export function createHomeScreenMethods12() {
       // A YouTube iframe that has not shown a frame yet is pure boot work on the
       // app's thread: 2.4 s of long tasks on a 2025 OLED, far more on slow sets.
       // Once the user moves on nothing visible is lost by dropping it, on any TV.
+      // Likewise, direct <video> (DASH/HLS/MP4) layers are never reused and tie up
+      // the hardware decoder + network buffer while scrolling, so release them
+      // right after the focus frame on any TV.
       layers?.forEach((layer) => {
+        const video = layer.querySelector("video");
+        if (video && !video.__nuvioTrailerVideoDrop) {
+          video.__nuvioTrailerVideoDrop = true;
+          this.pauseTrailerLayer(layer);
+          layer.classList?.remove?.("is-active");
+          if (layer.classList?.contains?.("home-hero-trailer-layer")) {
+            this.setHeroTrailerActive?.(false);
+          } else {
+            layer.closest?.(".home-poster-card")?.classList?.remove?.("is-trailer-active");
+          }
+          setTimeout(() => {
+            if (video.isConnected !== false && layer.querySelector?.("video") === video) {
+              this.cancelTrailerLayerCleanup?.(layer);
+              this.clearTrailerLayer(layer);
+            }
+          }, 0);
+          return;
+        }
         const frame = layer.querySelector("iframe");
         if (!frame || frame.dataset.trailerRevealed === "true" || frame.dataset.trailerBootDrop === "true") {
           return;

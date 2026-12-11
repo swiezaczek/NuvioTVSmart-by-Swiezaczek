@@ -75,16 +75,25 @@ export function createHomeScreenMethods17() {
         // handle repeated D-pad input with immediate focus scrolling instead.
         return false;
       }
+      if (!this.canModernFastScroll(main, direction)) {
+        if (this.modernVerticalFastScrollState) {
+          this.cancelModernCameraFollow({ stopAnimations: true });
+          if (this._mainVertRaf) {
+            cancelAnimationFrame(this._mainVertRaf);
+            this._mainVertRaf = null;
+          }
+          this.cancelScrollAnimation(main, "y");
+          this.endModernVerticalFastScroll({ land: true });
+          return true;
+        }
+        return false;
+      }
       this.cancelModernCameraFollow({ stopAnimations: true });
       if (this._mainVertRaf) {
         cancelAnimationFrame(this._mainVertRaf);
         this._mainVertRaf = null;
       }
       this.cancelScrollAnimation(main, "y");
-      if (!this.canModernFastScroll(main, direction)) {
-        this.endModernVerticalFastScroll({ land: true });
-        return true;
-      }
 
       const existing = this.modernVerticalFastScrollState;
       if (existing?.raf && existing.direction === direction) {
@@ -118,6 +127,8 @@ export function createHomeScreenMethods17() {
         const current = Number(main.scrollTop || 0);
         const delta = direction * MODERN_HOME_CONSTANTS.verticalFastScrollVelocityPxPerSec * (dtMs / 1000);
         const next = Math.max(0, Math.min(maxScrollTop, current + delta));
+        main.__nuvioLastProgrammaticScrollAt = Date.now();
+        main.__nuvioLastProgrammaticScrollTop = next;
         main.scrollTop = next;
         if (Math.abs(next - state.lastWindowSyncScrollTop) >= 250) {
           state.lastWindowSyncScrollTop = next;
@@ -191,6 +202,15 @@ export function createHomeScreenMethods17() {
       const target = this.resolveBestVisibleNodeForRow(chosenRow);
       const current = this.container?.querySelector(".home-main .focusable.focused") || null;
       const moveDirection = direction > 0 ? "down" : "up";
+      if (target && !current) {
+        this.setFocusedNode?.(target, { suppressDelegatedFocus: true });
+        this.lastMainFocus = target;
+        this.hasExternalViewportScrollSinceFocus = false;
+        this.rememberMainRowFocus?.(target);
+        this.scheduleModernHeroUpdate?.(target);
+        this.scheduleFocusedPosterFlow?.(target);
+        return true;
+      }
       if (target && current !== target) {
         const moved = this.focusNode(current, target, moveDirection, { repeat: true });
         return moved !== false;
@@ -225,7 +245,10 @@ export function createHomeScreenMethods17() {
           }
           if (this.shouldUseImmediateFocusScroll()) {
             this.cancelScrollAnimation(next.container, "y");
-            next.container.scrollTop = Math.round(Number(next.value || 0));
+            const nextTop = Math.round(Number(next.value || 0));
+            next.container.__nuvioLastProgrammaticScrollAt = Date.now();
+            next.container.__nuvioLastProgrammaticScrollTop = nextTop;
+            next.container.scrollTop = nextTop;
             return;
           }
           this.modernCameraFollowLastVerticalContainer = next.container;

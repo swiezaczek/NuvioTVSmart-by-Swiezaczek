@@ -420,7 +420,11 @@ export function createHomeScreenMethods05() {
       focusWithoutAutoScroll(target);
     },
     getCurrentFocusedNode() {
-      if (this.currentFocusedNode && this.container?.contains(this.currentFocusedNode)) {
+      if (
+        this.currentFocusedNode &&
+        this.container?.contains(this.currentFocusedNode) &&
+        (!this.currentFocusedNode.classList || this.currentFocusedNode.classList.contains("focused"))
+      ) {
         return this.currentFocusedNode;
       }
       const focused = this.container?.querySelector(".focusable.focused") || null;
@@ -497,16 +501,144 @@ export function createHomeScreenMethods05() {
         return this.heroItem || this.heroCandidates?.[0] || null;
       }
       if (node.dataset.cwIndex != null) {
-        return normalizeContinueWatchingItem(
-          this.continueWatchingRenderedItems?.[Number(node.dataset.cwIndex)] ||
-            this.continueWatchingDisplay?.[Number(node.dataset.cwIndex)] ||
-            null
-        );
+        const cwIndex = Number(node.dataset.cwIndex);
+        const targetId = String(node.dataset.itemId || "").trim();
+        const targetVideoId = String(node.dataset.videoId || "").trim();
+        const targetSeason = node.dataset.season != null && String(node.dataset.season) !== "" ? Number(node.dataset.season) : null;
+        const targetEpisode = node.dataset.episode != null && String(node.dataset.episode) !== "" ? Number(node.dataset.episode) : null;
+        const matchesCwItem = (candidate, strictEpisode = false) => {
+          if (!candidate) {
+            return false;
+          }
+          if (!targetId) {
+            return true;
+          }
+          const candidateId = String(candidate.contentId || candidate.id || "").trim();
+          if (candidateId !== targetId) {
+            return false;
+          }
+          if (!strictEpisode) {
+            return true;
+          }
+          if (targetVideoId && String(candidate.videoId || "").trim() && String(candidate.videoId || "").trim() !== targetVideoId) {
+            return false;
+          }
+          if (targetSeason != null && candidate.season != null && Number(candidate.season) !== targetSeason) {
+            return false;
+          }
+          if (targetEpisode != null && candidate.episode != null && Number(candidate.episode) !== targetEpisode) {
+            return false;
+          }
+          return true;
+        };
+        const indexedCandidate = this.continueWatchingRenderedItems?.[cwIndex] || this.continueWatchingDisplay?.[cwIndex] || null;
+        if (matchesCwItem(indexedCandidate, true)) {
+          return normalizeContinueWatchingItem(indexedCandidate);
+        }
+        const cwPools = [this.continueWatchingRenderedItems, this.continueWatchingDisplay];
+        if (targetId) {
+          for (const pool of cwPools) {
+            if (!Array.isArray(pool)) continue;
+            const strictMatch = pool.find((entry) => matchesCwItem(entry, true));
+            if (strictMatch) {
+              return normalizeContinueWatchingItem(strictMatch);
+            }
+          }
+          for (const pool of cwPools) {
+            if (!Array.isArray(pool)) continue;
+            const idMatch = pool.find((entry) => matchesCwItem(entry, false));
+            if (idMatch) {
+              return normalizeContinueWatchingItem(idMatch);
+            }
+          }
+          return normalizeContinueWatchingItem({
+            contentId: targetId,
+            id: targetId,
+            contentType: node.dataset.itemType || "movie",
+            title: node.dataset.itemTitle || "",
+            poster: node.dataset.posterSrc || "",
+            background: node.dataset.backdropSrc || "",
+            logo: node.dataset.logoSrc || "",
+            ...(targetVideoId ? { videoId: targetVideoId } : {}),
+            ...(targetSeason != null ? { season: targetSeason } : {}),
+            ...(targetEpisode != null ? { episode: targetEpisode } : {})
+          });
+        }
+        return normalizeContinueWatchingItem(indexedCandidate);
       }
       if (node.dataset.rowIndex != null && node.dataset.itemIndex != null) {
-        const row = this.rows?.[Number(node.dataset.rowIndex)] || null;
-        const item = row?.result?.data?.items?.[Number(node.dataset.itemIndex)] || null;
-        return normalizeHomeRowItem(row, item);
+        const rows = Array.isArray(this.rows) ? this.rows : [];
+        const rowKey = String(
+          node.dataset.navRowKey || node.dataset.rowKey || node.closest?.("[data-row-key]")?.dataset?.rowKey || ""
+        ).trim();
+        const getRowKey = (entry) =>
+          String(entry?.homeCatalogKey || (entry ? `${entry.addonId || ""}_${entry.type || ""}_${entry.catalogId || ""}` : "")).trim();
+        let row = rows[Number(node.dataset.rowIndex)] || null;
+        if (rowKey && (!row || getRowKey(row) !== rowKey)) {
+          row = rows.find((entry) => getRowKey(entry) === rowKey) || null;
+        }
+        const items = Array.isArray(row?.result?.data?.items) ? row.result.data.items : [];
+        const itemId = String(node.dataset.itemId || "").trim();
+        const itemType = String(node.dataset.itemType || "")
+          .trim()
+          .toLowerCase();
+        const folderId = String(node.dataset.folderId || "").trim();
+        const matchesRowItem = (candidate, strictType = false) => {
+          if (!candidate) {
+            return false;
+          }
+          if (!itemId) {
+            return true;
+          }
+          if (folderId && row?.rowKind === "collection") {
+            const candidateFolderId = String(candidate.folderId || candidate.id || "").trim();
+            if (candidateFolderId === folderId || String(candidate.id || "").trim() === itemId) {
+              return true;
+            }
+          }
+          const candidateId = String(candidate.id || candidate.contentId || "").trim();
+          if (candidateId !== itemId) {
+            return false;
+          }
+          if (!strictType || !itemType || itemType === "collection_folder") {
+            return true;
+          }
+          const candidateType = String(candidate.type || candidate.apiType || row?.type || "")
+            .trim()
+            .toLowerCase();
+          return !candidateType || candidateType === itemType;
+        };
+        let item = items[Number(node.dataset.itemIndex)] || null;
+        let resolvedRow = row;
+        if (!matchesRowItem(item, true)) {
+          const resolved =
+            (itemId && items.find((entry) => matchesRowItem(entry, true))) ||
+            (itemId && items.find((entry) => matchesRowItem(entry, false))) ||
+            null;
+          if (resolved) {
+            item = resolved;
+          } else if (itemId) {
+            const fallbackType = node.dataset.itemType || row?.type || "movie";
+            item = {
+              id: itemId,
+              type: fallbackType,
+              name: node.dataset.itemTitle || "",
+              poster: node.dataset.posterSrc || "",
+              background: node.dataset.backdropSrc || "",
+              logo: node.dataset.logoSrc || "",
+              ...(folderId ? { folderId } : {}),
+              ...(node.dataset.collectionId ? { collectionId: node.dataset.collectionId } : {})
+            };
+            resolvedRow = folderId
+              ? {
+                  rowKind: "collection",
+                  collectionId: node.dataset.collectionId || row?.collectionId || "",
+                  collectionTitle: row?.collectionTitle || ""
+                }
+              : { type: fallbackType };
+          }
+        }
+        return normalizeHomeRowItem(resolvedRow, item);
       }
       return null;
     }

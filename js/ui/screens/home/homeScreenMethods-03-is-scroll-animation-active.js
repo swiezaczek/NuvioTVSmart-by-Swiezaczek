@@ -38,7 +38,7 @@ export function createHomeScreenMethods03() {
       if (this.layoutMode !== "modern") {
         return false;
       }
-      if (this.modernCameraFollowTimer) {
+      if (this.modernCameraFollowTimer || this._mainVertRaf || this._trackHorizRaf) {
         return true;
       }
       if (this.modernVerticalFastScrollState) {

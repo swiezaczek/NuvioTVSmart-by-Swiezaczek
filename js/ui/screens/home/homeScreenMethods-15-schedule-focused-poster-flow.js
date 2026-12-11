@@ -62,10 +62,24 @@ export function createHomeScreenMethods15() {
         token: flowToken
       };
       if (shouldPreviewTrailer) {
-        // The lookup (TMDB id, trailer list, addon metadata) only has to be
-        // ready when the preview is due. Starting it 150 ms after every focus
-        // made each card the user merely passed pay for it.
-        const prefetchDelayMs = Math.max(150, delayMs - 2000);
+        // The lookup (TMDB id, trailer list, addon metadata, Vetro resolver)
+        // only has to be ready when the preview is due. Requiring a quiet dwell
+        // floor + settled scroll prevents dozens of wasted /trailer requests
+        // while scrolling through a row.
+        const MIN_TRAILER_PREFETCH_DWELL_MS = 650;
+        const prefetchDelayMs = Math.max(MIN_TRAILER_PREFETCH_DWELL_MS, delayMs - 1500);
+        const isScrollOrInputBusy = () => {
+          if (
+            this.modernVerticalFastScrollState ||
+            this.isModernVerticalScrollActive?.() ||
+            this.isModernHydrationScrollActive?.() ||
+            Number(globalThis?.__nuvioActiveCameraScrollCount || 0) > 0
+          ) {
+            return true;
+          }
+          const lastInputAt = Object.prototype.hasOwnProperty.call(this, "lastHomeInputAt") ? Number(this.lastHomeInputAt || 0) : 0;
+          return lastInputAt > 0 && Date.now() - lastInputAt < MIN_TRAILER_PREFETCH_DWELL_MS;
+        };
         const prefetchTrailer = () => {
           this.focusedPosterTrailerPrefetchTimer = null;
           if (
@@ -76,11 +90,23 @@ export function createHomeScreenMethods15() {
           ) {
             return;
           }
-          this.prefetchFocusedPosterTrailer(node);
+          if (isScrollOrInputBusy()) {
+            const lastInputAt = Object.prototype.hasOwnProperty.call(this, "lastHomeInputAt") ? Number(this.lastHomeInputAt || 0) : 0;
+            const remainingQuiet = lastInputAt > 0 ? MIN_TRAILER_PREFETCH_DWELL_MS - (Date.now() - lastInputAt) : 0;
+            this.focusedPosterTrailerPrefetchTimer = setTimeout(
+              prefetchTrailer,
+              Math.max(Number(MODERN_HOME_CONSTANTS?.verticalScrollSettlePollMs || 60), remainingQuiet)
+            );
+            return;
+          }
+          this.prefetchFocusedPosterTrailer(node, { flowToken });
         };
         const waitForVerticalSettleThenPrefetch = () => {
           this.focusedPosterTrailerPrefetchTimer = null;
-          if (deferUntilVerticalSettle && this.isModernVerticalScrollActive()) {
+          if (Number(this.focusedPosterFlowToken || 0) !== flowToken) {
+            return;
+          }
+          if (deferUntilVerticalSettle && (this.isModernVerticalScrollActive?.() || this.isModernHydrationScrollActive?.())) {
             this.focusedPosterTrailerPrefetchTimer = setTimeout(
               waitForVerticalSettleThenPrefetch,
               MODERN_HOME_CONSTANTS.verticalScrollSettlePollMs
@@ -185,9 +211,12 @@ export function createHomeScreenMethods15() {
         if (this.sidebarExpanded) {
           return true;
         }
+        const target = getModernSidebarSelectedNode(this.container);
+        if (!target) {
+          return false;
+        }
         this.sidebarExpanded = true;
         setModernSidebarExpanded(this.container, true);
-        const target = getModernSidebarSelectedNode(this.container);
         const current = this.getCurrentFocusedNode() || null;
         return this.focusNode(current, target) || true;
       }
@@ -220,6 +249,8 @@ export function createHomeScreenMethods15() {
     onSidebarReselect() {
       const viewport = this.getHomeViewport();
       if (viewport) {
+        viewport.__nuvioLastProgrammaticScrollAt = Date.now();
+        viewport.__nuvioLastProgrammaticScrollTop = 0;
         viewport.scrollTop = 0;
       }
       this.lastMainFocus = null;

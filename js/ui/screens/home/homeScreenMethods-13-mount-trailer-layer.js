@@ -153,6 +153,14 @@ export function createHomeScreenMethods13() {
       if (!container || !source) {
         return;
       }
+      if (this.mountedHomeTrailerLayers instanceof Set && this.mountedHomeTrailerLayers.size > 0) {
+        Array.from(this.mountedHomeTrailerLayers).forEach((otherLayer) => {
+          if (otherLayer && otherLayer !== container) {
+            cancelDeferredTrailerMountEntry(this, otherLayer);
+            this.clearTrailerLayer(otherLayer);
+          }
+        });
+      }
       cancelDeferredTrailerMountEntry(this, container);
       this.cancelTrailerLayerCleanup?.(container);
       const pendingHide = this.homeTrailerLayerHideTimers?.get?.(container);
@@ -161,9 +169,12 @@ export function createHomeScreenMethods13() {
         this.homeTrailerLayerHideTimers.delete(container);
       }
       container.classList.remove("is-trailer-layer-idle-hidden");
+      container.__nuvioTrailerPaused = false;
       if (source.kind === "youtube" && source.embedUrl) {
         const existingFrame = container.querySelector("iframe");
         if (existingFrame?.dataset?.trailerSrc === source.embedUrl) {
+          existingFrame.__nuvioTrailerStopped = false;
+          delete existingFrame.dataset.ambientTrailerPlaying;
           // Same trailer already mounted: reveal it instead of clearing and
           // rebuilding the YouTube iframe, whose teardown is expensive on TV.
           try {
@@ -298,6 +309,7 @@ export function createHomeScreenMethods13() {
           }
         }
         const frame = document.createElement("iframe");
+        frame.__nuvioTrailerStopped = false;
         frame.className = "home-inline-trailer-frame";
         frame.dataset.trailerSrc = source.embedUrl;
         frame.src = source.embedUrl;
@@ -341,6 +353,9 @@ export function createHomeScreenMethods13() {
           }, 0);
         };
         const tryNextTrailerCandidate = () => {
+          if (frame.__nuvioTrailerStopped || container.__nuvioTrailerPaused) {
+            return false;
+          }
           const candidates = Array.isArray(source.candidates) ? source.candidates.filter(Boolean) : [];
           const nextId = candidates[0];
           if (!nextId) {
@@ -379,7 +394,7 @@ export function createHomeScreenMethods13() {
           this.clearTrailerLayer(container);
         };
         const reveal = (delayMs = 0) => {
-          if (revealed || revealTimer) {
+          if (revealed || revealTimer || frame.__nuvioTrailerStopped || container.__nuvioTrailerPaused) {
             return;
           }
           revealTimer = setTimeout(() => {
@@ -389,7 +404,7 @@ export function createHomeScreenMethods13() {
             }
             // Focus moved away while the startup chrome was settling: the layer
             // was paused and hidden, so a late reveal would bring back a still.
-            if (frame.dataset.ambientTrailerPlaying === "false") {
+            if (frame.__nuvioTrailerStopped || container.__nuvioTrailerPaused || frame.dataset.ambientTrailerPlaying === "false") {
               return;
             }
             revealed = true;
@@ -414,6 +429,24 @@ export function createHomeScreenMethods13() {
           }
           const data = event?.data;
           if (!data || typeof data !== "object" || data.source !== "nuvio-youtube-proxy") {
+            return;
+          }
+          if (frame.__nuvioTrailerStopped || container.__nuvioTrailerPaused) {
+            frame.dataset.ambientTrailerPlaying = "false";
+            const stoppedState = data.type === "state" && data.state && typeof data.state === "object" ? data.state : null;
+            if (data.type === "firstFrame" || (stoppedState && stoppedState.paused === false)) {
+              try {
+                frame.contentWindow?.postMessage(
+                  {
+                    source: "nuvio-detail-trailer",
+                    type: "command",
+                    command: "pause",
+                    payload: {}
+                  },
+                  "*"
+                );
+              } catch (_) {}
+            }
             return;
           }
           if (data.type === "ready") {
@@ -479,7 +512,7 @@ export function createHomeScreenMethods13() {
         frame.addEventListener(
           "load",
           () => {
-            if (!revealed) {
+            if (!revealed && !frame.__nuvioTrailerStopped && !container.__nuvioTrailerPaused) {
               fallbackTimer = setTimeout(() => reveal(), 7000);
             }
           },
@@ -496,6 +529,7 @@ export function createHomeScreenMethods13() {
       if (source.kind === "video" && source.url) {
         const shouldMute = source.muted !== false;
         const video = document.createElement("video");
+        video.__nuvioTrailerStopped = false;
         video.className = "home-inline-trailer-video";
         video.autoplay = true;
         video.controls = false;
@@ -516,24 +550,60 @@ export function createHomeScreenMethods13() {
 
         let didActivate = false;
         let fatalFallbackTriggered = false;
-        const triggerFallbackYoutube = () => {
-          if (fatalFallbackTriggered || didActivate || !source.fallbackYoutube || !container.isConnected) {
+        const handleFatalVideoFailure = () => {
+          if (fatalFallbackTriggered || video.__nuvioTrailerStopped || container.__nuvioTrailerPaused || container.isConnected === false) {
             return;
           }
           if (video.parentElement && video.parentElement !== container) {
             return;
           }
           fatalFallbackTriggered = true;
-          const fallbackSource =
-            typeof applyTrailerAudioPreferences === "function"
-              ? applyTrailerAudioPreferences(source.fallbackYoutube, this.layoutPrefs)
-              : source.fallbackYoutube;
-          if (fallbackSource) {
-            this.mountTrailerLayer(container, fallbackSource, onReady);
+          const isHeroLayer = Boolean(container.classList?.contains?.("home-hero-trailer-layer"));
+          const failedPosterCard = isHeroLayer ? null : container.closest?.(".home-poster-card") || null;
+          const failedFlowKey = isHeroLayer
+            ? String(this.heroTrailerPlaybackState?.key || "")
+            : failedPosterCard && typeof this.getFocusedPosterFlowKey === "function"
+              ? String(this.getFocusedPosterFlowKey(failedPosterCard) || "")
+              : "";
+          if (
+            failedFlowKey &&
+            Object.prototype.hasOwnProperty.call(this, "focusedPosterTrailerSourcePromises") &&
+            this.focusedPosterTrailerSourcePromises instanceof Map
+          ) {
+            this.focusedPosterTrailerSourcePromises.delete(failedFlowKey);
           }
+          if (!didActivate && source.fallbackYoutube) {
+            const fallbackSource =
+              typeof applyTrailerAudioPreferences === "function"
+                ? applyTrailerAudioPreferences(source.fallbackYoutube, this.layoutPrefs)
+                : source.fallbackYoutube;
+            if (fallbackSource) {
+              if (this.heroTrailerPlaybackState && isHeroLayer) {
+                this.heroTrailerPlaybackState.source = fallbackSource;
+              }
+              this.mountTrailerLayer(container, fallbackSource, onReady);
+              return;
+            }
+          }
+          if (isHeroLayer) {
+            this.setHeroTrailerActive?.(false);
+            this.heroTrailerPlaybackState = null;
+          } else if (failedPosterCard) {
+            failedPosterCard.classList?.remove?.("is-trailer-active");
+            if (!failedPosterCard.classList?.contains?.("is-expanded")) {
+              getOwnExpandedPosterCards(this)?.delete(failedPosterCard);
+            }
+          }
+          this.clearTrailerLayer(container);
         };
         const activate = () => {
-          if (didActivate || video.isConnected === false || (video.parentElement && video.parentElement !== container)) {
+          if (
+            didActivate ||
+            video.__nuvioTrailerStopped ||
+            container.__nuvioTrailerPaused ||
+            video.isConnected === false ||
+            (video.parentElement && video.parentElement !== container)
+          ) {
             return;
           }
           didActivate = true;
@@ -582,6 +652,12 @@ export function createHomeScreenMethods13() {
         }
         let lastVideoTime = 0;
         const syncTrailerState = () => {
+          if (video.__nuvioTrailerStopped || container.__nuvioTrailerPaused) {
+            try {
+              video.pause?.();
+            } catch (_) {}
+            return;
+          }
           if (Number(video.currentTime || 0) > 0) {
             tryActivateOnPlaybackFrame();
           }
@@ -606,7 +682,7 @@ export function createHomeScreenMethods13() {
               code: video.error?.code || 0,
               message: video.error?.message || ""
             });
-            triggerFallbackYoutube();
+            handleFatalVideoFailure();
           },
           { once: true }
         );
@@ -624,7 +700,7 @@ export function createHomeScreenMethods13() {
           }
           void attachTrailerVideoStream(video, source, {
             captionsEnabled: captionOptions.captionsEnabled === true,
-            onFatalError: triggerFallbackYoutube
+            onFatalError: handleFatalVideoFailure
           });
         } else {
           if (typeof destroyTrailerVideoStream === "function") {
@@ -647,7 +723,14 @@ export function createHomeScreenMethods13() {
             });
           } else {
             setTimeout(() => {
-              if (video.isConnected && !didActivate && Number(video.readyState || 0) >= 2 && !video.paused) {
+              if (
+                video.isConnected &&
+                !didActivate &&
+                !video.__nuvioTrailerStopped &&
+                !container.__nuvioTrailerPaused &&
+                Number(video.readyState || 0) >= 2 &&
+                !video.paused
+              ) {
                 activate();
               }
             }, 500);
@@ -849,8 +932,12 @@ export function createHomeScreenMethods13() {
       }
       this.animateScroll(track, "x", Number(track.scrollLeft || 0) + overshoot + 30, this.getScrollDuration(160));
     },
-    async getTrailerSourceForItem(item) {
+    async getTrailerSourceForItem(item, { signal = null, isStale = null } = {}) {
       if (isCollectionFolderItem(item)) {
+        return null;
+      }
+      const isAborted = () => Boolean(signal?.aborted || isStale?.());
+      if (isAborted()) {
         return null;
       }
       const itemId = String(item?.id || item?.contentId || "").trim();
@@ -871,6 +958,9 @@ export function createHomeScreenMethods13() {
           withTimeout(resolveTrailerMetaWithTmdbFallback(itemMeta, itemType), 2200, null),
           addonMetaPromise
         ]);
+        if (isAborted()) {
+          return null;
+        }
         const youtubeSource =
           inlineSource ||
           inlineFallbackSource ||
@@ -879,6 +969,9 @@ export function createHomeScreenMethods13() {
           title: String(itemMeta.name || "").trim(),
           year: typeof extractYear === "function" ? extractYear(itemMeta) : ""
         });
+        if (isAborted()) {
+          return null;
+        }
         if (apiResolved?.kind === "video" && apiResolved.url) {
           return apiResolved;
         }
@@ -886,8 +979,12 @@ export function createHomeScreenMethods13() {
           const captionOptions = typeof homeTrailerCaptionOptions === "function" ? homeTrailerCaptionOptions() : {};
           const directSource = await resolveVetroDirectTrailer({
             ytId: youtubeSource.ytId,
-            captionsLanguage: captionOptions.captionsLanguage || ""
+            captionsLanguage: captionOptions.captionsLanguage || "",
+            ...(signal ? { signal } : {})
           });
+          if (isAborted()) {
+            return null;
+          }
           if (directSource?.kind === "video" && directSource.url) {
             return {
               ...directSource,
@@ -921,7 +1018,7 @@ export function createHomeScreenMethods13() {
         return null;
       }
     },
-    prefetchFocusedPosterTrailer(node) {
+    prefetchFocusedPosterTrailer(node, { flowToken = null } = {}) {
       if (!this.isExpandablePosterNode(node) || this.isCollectionFolderNode(node)) {
         return Promise.resolve(null);
       }
@@ -929,22 +1026,56 @@ export function createHomeScreenMethods13() {
       if (!flowKey) {
         return Promise.resolve(null);
       }
-      this.focusedPosterTrailerSourcePromises ||= new Map();
-      const cached = this.focusedPosterTrailerSourcePromises.get(flowKey);
-      if (cached) {
+      if (
+        !Object.prototype.hasOwnProperty.call(this, "focusedPosterTrailerSourcePromises") ||
+        !(this.focusedPosterTrailerSourcePromises instanceof Map)
+      ) {
+        this.focusedPosterTrailerSourcePromises = new Map();
+      }
+      const cache = this.focusedPosterTrailerSourcePromises;
+      const cached = cache.get(flowKey);
+      if (cached && !cached.__nuvioAbortController?.signal?.aborted) {
         return cached;
       }
+      if (cached) {
+        cache.delete(flowKey);
+      }
+      if (Object.prototype.hasOwnProperty.call(this, "focusedPosterPrefetchAbortController")) {
+        try {
+          this.focusedPosterPrefetchAbortController?.abort?.();
+        } catch (_) {}
+      }
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      this.focusedPosterPrefetchAbortController = controller;
+      const expectedToken = Number(flowToken ?? this.focusedPosterFlowToken ?? 0);
+      const isStale = () =>
+        Boolean(controller?.signal?.aborted) || (expectedToken > 0 && Number(this.focusedPosterFlowToken || 0) !== expectedToken);
       const sourceItem = this.getNodeHeroSource(node);
-      const promise = this.getTrailerSourceForItem(sourceItem).catch((error) => {
-        console.warn("Home trailer preview prefetch failed", error);
-        return null;
-      });
-      this.focusedPosterTrailerSourcePromises.set(flowKey, promise);
+      let promise = null;
+      promise = this.getTrailerSourceForItem(sourceItem, {
+        signal: controller?.signal || null,
+        isStale
+      })
+        .catch((error) => {
+          console.warn("Home trailer preview prefetch failed", error);
+          return null;
+        })
+        .then((resolved) => {
+          if (this.focusedPosterPrefetchAbortController === controller) {
+            this.focusedPosterPrefetchAbortController = null;
+          }
+          if (!resolved && cache.get(flowKey) === promise) {
+            cache.delete(flowKey);
+          }
+          return resolved;
+        });
+      promise.__nuvioAbortController = controller;
+      cache.set(flowKey, promise);
       // Keep this session cache bounded while retaining the Android-style
       // focus prefetch for recently visited cards.
-      while (this.focusedPosterTrailerSourcePromises.size > 32) {
-        const oldestKey = this.focusedPosterTrailerSourcePromises.keys().next().value;
-        this.focusedPosterTrailerSourcePromises.delete(oldestKey);
+      while (cache.size > 32) {
+        const oldestKey = cache.keys().next().value;
+        cache.delete(oldestKey);
       }
       return promise;
     },

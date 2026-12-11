@@ -249,6 +249,15 @@ export function createFolderDetailScreenMethods03() {
       const isTvRuntime = Boolean(getTvRuntimePerformanceProfile?.()?.isTvRuntime);
       const shouldDeferRowImages = (rowIndex, rowKey, focusedRowKey) =>
         isTvRuntime || shouldDeferHomeRowImages(rowIndex, rowKey, focusedRowKey);
+      let mountedRowItemCounts = null;
+      if (canUpdateInPlace && this.navModel?.rowNodesByRowKey?.size) {
+        mountedRowItemCounts = new Map();
+        this.navModel.rowNodesByRowKey.forEach((nodes, key) => {
+          if (Array.isArray(nodes) && nodes.length) {
+            mountedRowItemCounts.set(key, nodes.length);
+          }
+        });
+      }
       const payload = renderModernHomeLayout({
         rows: this.rows,
         heroItem,
@@ -273,6 +282,7 @@ export function createFolderDetailScreenMethods03() {
         watchedTitleIds: this.watchedTitleIds,
         rowMarkupCache: (this.rowMarkupCache = this.rowMarkupCache || new WeakMap()),
         mountedRowMarkups: canUpdateInPlace ? this.renderedRowMarkups : null,
+        mountedRowItemCounts,
         escapeHtml,
         escapeAttribute
       });
@@ -515,6 +525,13 @@ export function createFolderDetailScreenMethods03() {
             },
             waitsForDwell ? prefetchDwellConstrainedMs : prefetchDelayMs
           );
+        };
+
+        handler.ensureBufferedAhead = () => {
+          if (!track.isConnected || Router.getCurrent() !== "folderDetail") {
+            return;
+          }
+          runPagination({ assumeNearEnd: true });
         };
 
         handler.cancelPending = () => {

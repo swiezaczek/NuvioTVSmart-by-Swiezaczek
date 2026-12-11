@@ -57,7 +57,34 @@ export function createHomeScreenMethods14() {
         }
       }
 
-      const baseSource = await this.prefetchFocusedPosterTrailer(node);
+      const MIN_TRAILER_ACTIVATE_QUIET_MS = 650;
+      const getOwnLastInputAt = () =>
+        Object.prototype.hasOwnProperty.call(this, "lastHomeInputAt") ? Number(this.lastHomeInputAt || 0) : 0;
+      const isActivateScrollOrInputBusy = () => {
+        if (
+          this.modernVerticalFastScrollState ||
+          this.isModernVerticalScrollActive?.() ||
+          this.isModernHydrationScrollActive?.() ||
+          Number(globalThis?.__nuvioActiveCameraScrollCount || 0) > 0
+        ) {
+          return true;
+        }
+        const lastInputAt = getOwnLastInputAt();
+        return lastInputAt > 0 && Date.now() - lastInputAt < MIN_TRAILER_ACTIVATE_QUIET_MS;
+      };
+      while (isActivateScrollOrInputBusy()) {
+        const lastInputAt = getOwnLastInputAt();
+        const remainingQuietMs = lastInputAt > 0 ? MIN_TRAILER_ACTIVATE_QUIET_MS - (Date.now() - lastInputAt) : 0;
+        const pollMs = Math.max(Number(MODERN_HOME_CONSTANTS?.verticalScrollSettlePollMs || 60), remainingQuietMs);
+        await new Promise((resolve) => {
+          setTimeout(resolve, pollMs);
+        });
+        if (Number(this.focusedPosterFlowToken || 0) !== Number(flowToken || 0) || !node.classList.contains("focused")) {
+          return;
+        }
+      }
+
+      const baseSource = await this.prefetchFocusedPosterTrailer(node, { flowToken });
       if (Number(this.focusedPosterFlowToken || 0) !== Number(flowToken || 0)) {
         return;
       }
@@ -102,6 +129,12 @@ export function createHomeScreenMethods14() {
       if (this.focusedPosterTrailerPrefetchTimer) {
         clearTimeout(this.focusedPosterTrailerPrefetchTimer);
         this.focusedPosterTrailerPrefetchTimer = null;
+      }
+      if (Object.prototype.hasOwnProperty.call(this, "focusedPosterPrefetchAbortController")) {
+        try {
+          this.focusedPosterPrefetchAbortController?.abort?.();
+        } catch (_) {}
+        this.focusedPosterPrefetchAbortController = null;
       }
       this.focusedPosterFlowToken = Number(this.focusedPosterFlowToken || 0) + 1;
     },

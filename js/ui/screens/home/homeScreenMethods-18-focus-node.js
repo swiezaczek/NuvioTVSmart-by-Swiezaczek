@@ -59,7 +59,11 @@ export function createHomeScreenMethods18() {
       }
       const shouldInstantCollapseExpandedPoster =
         this.layoutMode === "modern" && (direction === "left" || direction === "right" || this.shouldUseImmediateFocusScroll());
-      if ((this.layoutMode === "modern" || this.layoutMode === "classic") && this.expandedPosterNode && this.expandedPosterNode !== target) {
+      if (
+        (this.layoutMode === "modern" || this.layoutMode === "classic") &&
+        this.expandedPosterNode &&
+        this.expandedPosterNode !== target
+      ) {
         this.collapseFocusedPoster(this.expandedPosterNode, {
           instant: shouldInstantCollapseExpandedPoster
         });
@@ -154,6 +158,14 @@ export function createHomeScreenMethods18() {
       if (this.isMainNode(target)) {
         this.lastMainFocus = target;
         this.hasExternalViewportScrollSinceFocus = false;
+        if (this.homeViewportFocusSyncTimer) {
+          clearTimeout(this.homeViewportFocusSyncTimer);
+          this.homeViewportFocusSyncTimer = null;
+        }
+        if (this.homeViewportScrollFrame && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this.homeViewportScrollFrame);
+          this.homeViewportScrollFrame = 0;
+        }
         this.rememberMainRowFocus(target);
         const shouldDeferFocusEffects = this.shouldDeferContinueWatchingFocusEffects(target, direction, inputMeta);
         const usingDelayedCameraFollow = this.scheduleModernCameraFollow(target, direction, current, scrollAdjustments, inputMeta);

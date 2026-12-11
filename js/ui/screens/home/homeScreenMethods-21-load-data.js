@@ -1,6 +1,7 @@
 import * as internals from "./homeScreenContext.js";
 import { startHomeContinueWatchingLoad } from "./homeContinueWatchingLoad.js";
 import { HomeCatalogSnapshotStore, buildHomeCatalogSnapshotKey } from "../../../data/local/homeCatalogSnapshotStore.js";
+import { preservePaginatedHomeRow } from "./homeRowMerge.js";
 
 const SNAPSHOT_READ_TIMEOUT_MS = 500;
 const SNAPSHOT_WRITE_INTERVAL_MS = 60 * 1000;
@@ -131,7 +132,10 @@ export function createHomeScreenMethods21() {
         return;
       }
       const combinedByKey = new Map((screen.rows || []).map((entry) => [entry.homeCatalogKey, entry]));
-      pendingRows.forEach((entry, key) => combinedByKey.set(key, entry));
+      pendingRows.forEach((entry, key) => {
+        const existing = combinedByKey.get(key);
+        combinedByKey.set(key, existing ? preservePaginatedHomeRow(existing, entry) : entry);
+      });
       pendingRows.clear();
       screen.rows = screen.sortAndFilterRows(Array.from(combinedByKey.values()), screen.collections);
       screen.heroCandidates = uniqueById(screen.collectHeroCandidates(screen.rows));
@@ -184,10 +188,14 @@ export function createHomeScreenMethods21() {
           screen.loadedHomeRouteInputSignature = routeInputSignature;
         }
         const combinedByKey = new Map((screen.rows || []).map((entry) => [entry.homeCatalogKey, entry]));
-        pendingRows.forEach((entry, key) => combinedByKey.set(key, entry));
+        pendingRows.forEach((entry, key) => {
+          const existing = combinedByKey.get(key);
+          combinedByKey.set(key, existing ? preservePaginatedHomeRow(existing, entry) : entry);
+        });
         pendingRows.clear();
         (Array.isArray(extraRows) ? extraRows : []).forEach((row) => {
-          combinedByKey.set(row.homeCatalogKey, row);
+          const existing = combinedByKey.get(row.homeCatalogKey);
+          combinedByKey.set(row.homeCatalogKey, existing ? preservePaginatedHomeRow(existing, row) : row);
         });
         screen.rows = screen.sortAndFilterRows(Array.from(combinedByKey.values()), screen.collections);
         screen.heroCandidates = uniqueById(screen.collectHeroCandidates(screen.rows));
@@ -397,7 +405,10 @@ export function createHomeScreenMethods21() {
           // Merge with anything already on screen (a disk snapshot or a
           // previous row) instead of replacing it with the first network row.
           const combinedByKey = new Map((this.rows || []).map((entry) => [entry.homeCatalogKey, entry]));
-          progressiveInitialRows.forEach((entry, key) => combinedByKey.set(key, entry));
+          progressiveInitialRows.forEach((entry, key) => {
+            const existing = combinedByKey.get(key);
+            combinedByKey.set(key, existing ? preservePaginatedHomeRow(existing, entry) : entry);
+          });
           this.rows = this.sortAndFilterRows(Array.from(combinedByKey.values()), this.collections);
           this.heroCandidates = uniqueById(this.collectHeroCandidates(this.rows));
           if (!this.heroItem) {

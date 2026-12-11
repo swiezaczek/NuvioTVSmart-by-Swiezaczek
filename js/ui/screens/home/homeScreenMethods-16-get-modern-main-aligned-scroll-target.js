@@ -284,10 +284,10 @@ export function createHomeScreenMethods16() {
       }
       this.homeViewportFocusSyncTimer = setTimeout(() => {
         this.homeViewportFocusSyncTimer = null;
-        if (Router.getCurrent() !== "home") {
+        if (Router.getCurrent() !== "home" || this.shouldSuspendModernViewportFocusSync?.()) {
           return;
         }
-        this.syncMainFocusToViewport({ suppressFlows: true });
+        this.syncMainFocusToViewport({ suppressFlows: false });
       }, 120);
     }
   };
