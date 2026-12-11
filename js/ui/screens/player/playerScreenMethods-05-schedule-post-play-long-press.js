@@ -223,6 +223,11 @@ export function createPlayerScreenMethods05() {
       this.postPlayTrailerPendingNode = node;
       const mediaMount = this.uiRefs?.postPlay?.querySelector(".player-post-play-trailer-media");
       if (node && typeof node.pause === "function") {
+        node.__nuvioTrailerStopped = true;
+        node.autoplay = false;
+        try {
+          node.removeAttribute?.("autoplay");
+        } catch (_) {}
         try {
           node.pause();
         } catch (_) {}

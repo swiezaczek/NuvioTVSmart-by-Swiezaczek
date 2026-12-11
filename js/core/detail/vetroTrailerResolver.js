@@ -10,13 +10,20 @@ const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
 const NEGATIVE_422_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 48;
 const MAX_NEGATIVE_CACHE_ENTRIES = 96;
+const TRAILER_WATCHDOG_POLL_MS = 1500;
+const TRAILER_STARTUP_STALL_MS = 8500;
+const TRAILER_MIDPLAY_STALL_RECOVER_MS = 4000;
+const TRAILER_MIDPLAY_STALL_FATAL_MS = 8500;
 
 const resolvedTrailerCache = new BoundedCache(MAX_CACHE_ENTRIES);
 const unavailable422Cache = new BoundedCache(MAX_NEGATIVE_CACHE_ENTRIES);
 const inFlightRequests = new Map();
+const unreachableBaseUrlUntil = new Map();
 const videoDestroyMap = new WeakMap();
 let circuitOpenUntilMs = 0;
 let activeBaseUrl = null;
+let lastKnownTvLanIp = "";
+let discoveryProbePromise = null;
 
 function trimTrailingSlash(url) {
   return String(url || "")
@@ -68,10 +75,12 @@ function isValidIpv4(value) {
 function getTvLanIp() {
   try {
     const ip = String(globalThis.webapis?.network?.getIp?.() || "").trim();
-    return isValidIpv4(ip) ? ip : "";
-  } catch (_) {
-    return "";
-  }
+    if (isValidIpv4(ip)) {
+      lastKnownTvLanIp = ip;
+      return ip;
+    }
+  } catch (_) {}
+  return lastKnownTvLanIp;
 }
 
 function getResolverCandidateBaseUrls() {
@@ -161,6 +170,54 @@ export function clearVetroTrailerUnavailableCache() {
   unavailable422Cache.clear();
 }
 
+export function invalidateVetroTrailerCache(ytId) {
+  const cleanYtId = String(ytId || "").trim();
+  if (!cleanYtId) {
+    return;
+  }
+  const prefix = `${cleanYtId}|`;
+  for (const key of Array.from(resolvedTrailerCache.keys())) {
+    if (String(key).startsWith(prefix)) {
+      resolvedTrailerCache.delete(key);
+    }
+  }
+}
+
+function isBaseUrlMarkedUnreachable(baseUrl, now = Date.now()) {
+  const until = unreachableBaseUrlUntil.get(baseUrl);
+  if (!until) {
+    return false;
+  }
+  if (now >= until) {
+    unreachableBaseUrlUntil.delete(baseUrl);
+    return false;
+  }
+  return true;
+}
+
+function awaitWithSignal(promise, signal) {
+  if (!signal || typeof signal.addEventListener !== "function") {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener?.("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener?.("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 /**
  * Resolve a YouTube trailer id to a direct/adaptive media stream via the local
  * Vetro trailer-resolver Shard when running on Tizen or explicitly configured.
@@ -168,14 +225,18 @@ export function clearVetroTrailerUnavailableCache() {
 export async function resolveVetroDirectTrailer({
   ytId,
   captionsLanguage = "",
-  maxHeight = 1080
+  maxHeight = 1080,
+  signal = null
 } = {}) {
+  if (signal?.aborted) {
+    return null;
+  }
   const cleanYtId = String(ytId || "").trim();
   if (!cleanYtId) {
     return null;
   }
-  const candidates = getResolverCandidateBaseUrls();
-  if (!candidates.length) {
+  const initialCandidates = getResolverCandidateBaseUrls();
+  if (!initialCandidates.length) {
     return null;
   }
 
@@ -199,14 +260,83 @@ export async function resolveVetroDirectTrailer({
     return null;
   }
 
+  // Single-flight endpoint discovery / half-open probe gate: loop while an
+  // active discovery probe is running so if the first caller aborts mid-probe,
+  // multiple awakened waiters serialize behind the next single probe instead
+  // of stampeding 127.0.0.1 and the LAN endpoint simultaneously.
+  while (!activeBaseUrl && discoveryProbePromise && !inFlightRequests.has(cacheKey)) {
+    const activeProbe = discoveryProbePromise;
+    await awaitWithSignal(
+      activeProbe.catch(() => null),
+      signal
+    );
+    if (
+      signal?.aborted ||
+      Date.now() < circuitOpenUntilMs ||
+      wasVetroTrailerUnavailable(cleanYtId)
+    ) {
+      return null;
+    }
+    const postProbeCached = resolvedTrailerCache.get(cacheKey);
+    if (postProbeCached && Date.now() < postProbeCached.expiresAt) {
+      return cloneResolvedSource(postProbeCached.value);
+    }
+    if (discoveryProbePromise === activeProbe) {
+      break;
+    }
+  }
+
+  const attachWaiter = (entry) => {
+    entry.waiters += 1;
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (entry.waiters === 0) {
+        if (inFlightRequests.get(cacheKey) === entry) {
+          inFlightRequests.delete(cacheKey);
+        }
+        entry.controller?.abort?.();
+      }
+    };
+    if (signal && typeof signal.addEventListener === "function") {
+      if (signal.aborted) {
+        release();
+        return Promise.resolve(null);
+      }
+      signal.addEventListener("abort", release, { once: true });
+    }
+    return awaitWithSignal(entry.promise, signal).finally(() => {
+      if (signal && typeof signal.removeEventListener === "function") {
+        signal.removeEventListener("abort", release);
+      }
+    });
+  };
+
   const existing = inFlightRequests.get(cacheKey);
-  if (existing) {
-    const sharedResult = await existing;
+  if (existing && !existing.controller?.signal?.aborted) {
+    const sharedResult = await attachWaiter(existing);
+    if (signal?.aborted) {
+      return null;
+    }
     return sharedResult ? cloneResolvedSource(sharedResult) : null;
+  }
+  if (existing) {
+    inFlightRequests.delete(cacheKey);
   }
 
   const fetchFn = globalThis.fetch;
   if (typeof fetchFn !== "function") {
+    return null;
+  }
+
+  const candidates = getResolverCandidateBaseUrls();
+  const now = Date.now();
+  const liveCandidates = candidates.filter((baseUrl) => !isBaseUrlMarkedUnreachable(baseUrl, now));
+  if (!liveCandidates.length) {
     return null;
   }
 
@@ -215,33 +345,55 @@ export async function resolveVetroDirectTrailer({
     `&lang=${encodeURIComponent(lang)}` +
     `&maxHeight=${height}`;
 
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const isDiscoveryProbe = !activeBaseUrl;
+  const entry = {
+    promise: null,
+    controller,
+    waiters: 0
+  };
+
   const promise = (async () => {
     let sawReachableResponse = false;
     let sawPinnedTimeout = false;
     let sawTransportFailure = false;
     try {
-      for (const baseUrl of candidates) {
+      for (const baseUrl of liveCandidates) {
+        if (controller?.signal?.aborted) {
+          return null;
+        }
+        if (isBaseUrlMarkedUnreachable(baseUrl)) {
+          continue;
+        }
         const requestUrl = `${baseUrl}${querySuffix}`;
         try {
-          const outcome = await withRequestTimeout(async (signal) => {
-            const response = await fetchFn(requestUrl, signal ? { signal } : undefined);
-            if (!response) {
-              throw new Error("Empty trailer resolver response");
-            }
-            const status = Number(response.status || 0);
-            let data = null;
-            try {
-              data = await response.json();
-            } catch (_) {
-              data = null;
-            }
-            if (!response.ok) {
-              return { reachable: true, status, data: null };
-            }
-            return { reachable: true, status, data };
-          }, RESOLVER_TIMEOUT_MS);
+          const outcome = await withRequestTimeout(
+            async (reqSignal) => {
+              const response = await fetchFn(
+                requestUrl,
+                reqSignal ? { signal: reqSignal } : undefined
+              );
+              if (!response) {
+                throw new Error("Empty trailer resolver response");
+              }
+              const status = Number(response.status || 0);
+              let data = null;
+              try {
+                data = await response.json();
+              } catch (_) {
+                data = null;
+              }
+              if (!response.ok) {
+                return { reachable: true, status, data: null };
+              }
+              return { reachable: true, status, data };
+            },
+            RESOLVER_TIMEOUT_MS,
+            controller?.signal
+          );
 
           sawReachableResponse = true;
+          unreachableBaseUrlUntil.delete(baseUrl);
           activeBaseUrl = baseUrl;
           circuitOpenUntilMs = 0;
 
@@ -285,29 +437,53 @@ export async function resolveVetroDirectTrailer({
           });
           return value;
         } catch (error) {
+          if (controller?.signal?.aborted) {
+            return null;
+          }
           if (activeBaseUrl && baseUrl === activeBaseUrl && isTimeoutError(error)) {
             // Active endpoint is already proven reachable; a single slow extraction
             // timeout must not wipe activeBaseUrl or trip the 60s circuit breaker.
             sawPinnedTimeout = true;
             break;
           }
+          if (!isTimeoutError(error)) {
+            unreachableBaseUrlUntil.set(baseUrl, Date.now() + CIRCUIT_BREAKER_BACKOFF_MS);
+            if (activeBaseUrl === baseUrl) {
+              activeBaseUrl = null;
+            }
+          }
           sawTransportFailure = true;
         }
       }
-      if (!sawReachableResponse && !sawPinnedTimeout && sawTransportFailure) {
+      if (
+        !controller?.signal?.aborted &&
+        !sawReachableResponse &&
+        !sawPinnedTimeout &&
+        sawTransportFailure
+      ) {
         activeBaseUrl = null;
         circuitOpenUntilMs = Date.now() + CIRCUIT_BREAKER_BACKOFF_MS;
       }
       return null;
     } finally {
-      if (inFlightRequests.get(cacheKey) === promise) {
+      if (inFlightRequests.get(cacheKey) === entry) {
         inFlightRequests.delete(cacheKey);
+      }
+      if (discoveryProbePromise === promise) {
+        discoveryProbePromise = null;
       }
     }
   })();
 
-  inFlightRequests.set(cacheKey, promise);
-  const resolved = await promise;
+  entry.promise = promise;
+  inFlightRequests.set(cacheKey, entry);
+  if (isDiscoveryProbe && !discoveryProbePromise) {
+    discoveryProbePromise = promise;
+  }
+  const resolved = await attachWaiter(entry);
+  if (signal?.aborted) {
+    return null;
+  }
   return resolved ? cloneResolvedSource(resolved) : null;
 }
 
@@ -401,6 +577,28 @@ function attachSubtitleTracks(video, subtitles, captionsEnabled, trackElements) 
   };
 }
 
+function findBufferedGapAhead(video, currentTime) {
+  const buffered = video?.buffered;
+  if (!buffered || typeof buffered.length !== "number" || buffered.length === 0) {
+    return -1;
+  }
+  for (let i = 0; i < buffered.length; i += 1) {
+    try {
+      const start = Number(buffered.start(i));
+      const end = Number(buffered.end(i));
+      if (!Number.isFinite(start) || !Number.isFinite(end)) {
+        continue;
+      }
+      if (start > currentTime + 0.02 && start - currentTime <= 3.0 && end > start + 0.1) {
+        return start;
+      }
+    } catch (_) {
+      break;
+    }
+  }
+  return -1;
+}
+
 /**
  * Attach a resolved trailer stream (dash / hls / mp4) and optional WebVTT
  * subtitle tracks to a <video> element, registering cleanup in a WeakMap.
@@ -408,7 +606,15 @@ function attachSubtitleTracks(video, subtitles, captionsEnabled, trackElements) 
 export async function attachTrailerVideoStream(
   video,
   source,
-  { captionsEnabled = false, onFatalError = null, startTime = 0 } = {}
+  {
+    captionsEnabled = false,
+    onFatalError = null,
+    startTime = 0,
+    startupTimeoutMs = TRAILER_STARTUP_STALL_MS,
+    stallRecoverMs = TRAILER_MIDPLAY_STALL_RECOVER_MS,
+    stallFatalMs = TRAILER_MIDPLAY_STALL_FATAL_MS,
+    watchdogPollMs = TRAILER_WATCHDOG_POLL_MS
+  } = {}
 ) {
   const normalizedStartTime =
     Number.isFinite(Number(startTime)) && Number(startTime) > 0 ? Number(startTime) : 0;
@@ -423,14 +629,27 @@ export async function attachTrailerVideoStream(
     fatalReported: false,
     dashPlayer: null,
     hlsInstance: null,
-    trackElements: []
+    trackElements: [],
+    watchdogTimer: null,
+    manualLoop: false
   };
+
+  const isVideoStopped = () =>
+    Boolean(
+      state.destroyed ||
+      video.isConnected === false ||
+      video.__nuvioTrailerStopped ||
+      video.parentElement?.__nuvioTrailerPaused
+    );
 
   const triggerFatalError = () => {
     if (state.destroyed || state.fatalReported) {
       return;
     }
     state.fatalReported = true;
+    if (source?.ytId) {
+      invalidateVetroTrailerCache(source.ytId);
+    }
     onFatalError?.();
   };
 
@@ -438,15 +657,85 @@ export async function attachTrailerVideoStream(
     triggerFatalError();
   };
 
+  let startedPlayback = false;
+  let watchdogStartedAt = Date.now();
+  let lastProgressTime = Math.max(Number(video.currentTime || 0), normalizedStartTime);
+  let lastProgressAt = watchdogStartedAt;
+  let lastLoopRestartAt = 0;
+  let stallRecoveryAttempts = 0;
+  let startupNudgeAttempted = false;
+
+  const onPlaybackProgress = () => {
+    if (isVideoStopped()) {
+      return;
+    }
+    const ct = Number(video.currentTime || 0);
+    if (!video.paused && ct > normalizedStartTime + 0.05) {
+      startedPlayback = true;
+    }
+    if (
+      (startedPlayback || ct > normalizedStartTime + 0.05) &&
+      Math.abs(ct - lastProgressTime) >= 0.05
+    ) {
+      lastProgressTime = ct;
+      lastProgressAt = Date.now();
+      stallRecoveryAttempts = 0;
+    }
+  };
+
+  const restartManualLoop = () => {
+    if (!state.manualLoop || isVideoStopped()) {
+      return;
+    }
+    const now = Date.now();
+    // Both native <video> "ended" and dash.js PLAYBACK_ENDED fire on EOF;
+    // coalesce them so seek(0) + play() is never issued twice back-to-back.
+    if (now - lastLoopRestartAt < 400) {
+      return;
+    }
+    lastLoopRestartAt = now;
+    if (video.dataset) {
+      video.dataset.ambientTrailerLooped = "true";
+    }
+    try {
+      if (state.dashPlayer && typeof state.dashPlayer.seek === "function") {
+        state.dashPlayer.seek(0);
+      } else {
+        video.currentTime = 0;
+      }
+    } catch (_) {}
+    lastProgressTime = 0;
+    lastProgressAt = now;
+    stallRecoveryAttempts = 0;
+    video.play?.()?.catch?.(() => {});
+  };
+
+  const onVideoEnded = () => {
+    if (state.manualLoop) {
+      restartManualLoop();
+    }
+  };
+
+  const clearWatchdog = () => {
+    if (state.watchdogTimer) {
+      clearInterval(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
+  };
+
   const destroy = () => {
     if (state.destroyed) {
       return;
     }
     state.destroyed = true;
+    clearWatchdog();
     if (videoDestroyMap.get(video) === destroy) {
       videoDestroyMap.delete(video);
     }
     video.removeEventListener?.("error", onVideoError);
+    video.removeEventListener?.("timeupdate", onPlaybackProgress);
+    video.removeEventListener?.("playing", onPlaybackProgress);
+    video.removeEventListener?.("ended", onVideoEnded);
     if (state.hlsInstance) {
       try {
         state.hlsInstance.destroy?.();
@@ -455,11 +744,10 @@ export async function attachTrailerVideoStream(
     }
     if (state.dashPlayer) {
       try {
-        if (typeof state.dashPlayer.reset === "function") {
-          state.dashPlayer.reset();
-        } else {
-          state.dashPlayer.destroy?.();
-        }
+        state.dashPlayer.reset?.();
+      } catch (_) {}
+      try {
+        state.dashPlayer.destroy?.();
       } catch (_) {}
       state.dashPlayer = null;
     }
@@ -478,6 +766,11 @@ export async function attachTrailerVideoStream(
     }
     try {
       video.querySelectorAll?.("track")?.forEach?.((track) => track.remove?.());
+    } catch (_) {}
+    try {
+      if ("srcObject" in video) {
+        video.srcObject = null;
+      }
     } catch (_) {}
     try {
       video.removeAttribute?.("src");
@@ -505,13 +798,145 @@ export async function attachTrailerVideoStream(
     state.trackElements
   );
   video.addEventListener?.("error", onVideoError);
+  video.addEventListener?.("timeupdate", onPlaybackProgress);
+  video.addEventListener?.("playing", onPlaybackProgress);
+  video.addEventListener?.("ended", onVideoEnded);
 
   const streamType = normalizeStreamType(source.streamType);
   const streamUrl = String(source.url);
 
+  // Native HTML loop on MSE (DASH/HLS) streams deadlocks Tizen PlusPlayer after
+  // MediaSource.endOfStream(); perform explicit seek(0) + play() on ended instead.
+  if ((streamType === "dash" || streamType === "hls") && video.loop) {
+    state.manualLoop = true;
+    try {
+      video.loop = false;
+      video.removeAttribute?.("loop");
+    } catch (_) {}
+  }
+
+  const startWatchdog = () => {
+    if (
+      state.watchdogTimer ||
+      isVideoStopped() ||
+      video.autoplay === false ||
+      typeof setInterval !== "function"
+    ) {
+      return;
+    }
+    watchdogStartedAt = Date.now();
+    lastProgressAt = watchdogStartedAt;
+    const pollMs = Math.max(50, Number(watchdogPollMs) || TRAILER_WATCHDOG_POLL_MS);
+    const startupLimitMs = Math.max(200, Number(startupTimeoutMs) || TRAILER_STARTUP_STALL_MS);
+    const recoverLimitMs = Math.max(
+      100,
+      Number(stallRecoverMs) || TRAILER_MIDPLAY_STALL_RECOVER_MS
+    );
+    const fatalLimitMs = Math.max(
+      recoverLimitMs + 100,
+      Number(stallFatalMs) || TRAILER_MIDPLAY_STALL_FATAL_MS
+    );
+    const timer = setInterval(() => {
+      if (isVideoStopped() || state.fatalReported) {
+        clearWatchdog();
+        return;
+      }
+      if (video.ended) {
+        if (state.manualLoop) {
+          restartManualLoop();
+        }
+        return;
+      }
+      const now = Date.now();
+      const ct = Number(video.currentTime || 0);
+      if (ct > normalizedStartTime + 0.05 && Math.abs(ct - lastProgressTime) >= 0.05) {
+        startedPlayback = true;
+        lastProgressTime = ct;
+        lastProgressAt = now;
+        stallRecoveryAttempts = 0;
+        return;
+      }
+      if (startedPlayback && Math.abs(ct - lastProgressTime) >= 0.05) {
+        lastProgressTime = ct;
+        lastProgressAt = now;
+        stallRecoveryAttempts = 0;
+        return;
+      }
+      if (!startedPlayback) {
+        const elapsedStartup = now - watchdogStartedAt;
+        if (elapsedStartup >= startupLimitMs) {
+          clearWatchdog();
+          triggerFatalError();
+          return;
+        }
+        if (!startupNudgeAttempted && elapsedStartup >= Math.min(3500, startupLimitMs / 2)) {
+          if (Number(video.readyState || 0) >= 2) {
+            startupNudgeAttempted = true;
+            if (video.paused) {
+              video.play?.()?.catch?.(() => {});
+            } else {
+              const gapStart = findBufferedGapAhead(video, ct);
+              if (gapStart >= 0) {
+                try {
+                  video.currentTime = gapStart + 0.05;
+                } catch (_) {}
+              }
+            }
+          }
+        }
+        return;
+      }
+      // Once playing, respect intentional user pause (e.g. Detail manual controls).
+      if (video.paused) {
+        lastProgressAt = now;
+        return;
+      }
+      const stalledMs = now - lastProgressAt;
+      if (stalledMs >= fatalLimitMs) {
+        clearWatchdog();
+        triggerFatalError();
+        return;
+      }
+      if (stalledMs >= recoverLimitMs && stallRecoveryAttempts < 1) {
+        stallRecoveryAttempts += 1;
+        const gapStart = findBufferedGapAhead(video, ct);
+        if (gapStart >= 0) {
+          try {
+            if (state.dashPlayer && typeof state.dashPlayer.seek === "function") {
+              state.dashPlayer.seek(gapStart + 0.05);
+            } else {
+              video.currentTime = gapStart + 0.05;
+            }
+          } catch (_) {}
+        } else if (state.hlsInstance) {
+          try {
+            if (typeof state.hlsInstance.recoverMediaError === "function") {
+              state.hlsInstance.recoverMediaError();
+            } else {
+              state.hlsInstance.startLoad?.();
+            }
+          } catch (_) {}
+        } else if (state.dashPlayer) {
+          try {
+            const nextPos = ct + 0.1;
+            if (typeof state.dashPlayer.seek === "function") {
+              state.dashPlayer.seek(nextPos);
+            } else {
+              video.currentTime = nextPos;
+            }
+          } catch (_) {}
+        }
+        video.play?.()?.catch?.(() => {});
+      }
+    }, pollMs);
+    timer?.unref?.();
+    state.watchdogTimer = timer;
+  };
+
   if (streamType === "dash") {
     await loadStreamingLibs({ hls: false, dash: true });
-    if (state.destroyed || video.isConnected === false) {
+    if (isVideoStopped()) {
+      destroy();
       return destroy;
     }
     const dashjs = globalThis.dashjs;
@@ -532,6 +957,24 @@ export async function attachTrailerVideoStream(
           logLevel
         },
         streaming: {
+          fragmentRequestTimeout: 8000,
+          manifestRequestTimeout: 6000,
+          buffer: {
+            fastSwitchEnabled: false,
+            avoidCurrentTimeRangePruning: true,
+            bufferTimeDefault: 6,
+            bufferTimeAtTopQuality: 8,
+            bufferTimeAtTopQualityLongForm: 8,
+            bufferToKeep: 4,
+            bufferPruningInterval: 5,
+            stallThreshold: 0.3
+          },
+          gaps: {
+            jumpGaps: true,
+            jumpLargeGaps: true,
+            enableStallFix: true,
+            smallGapLimit: 1.5
+          },
           scheduling: { scheduleWhilePaused: false },
           liveCatchup: { enabled: false }
         }
@@ -543,21 +986,26 @@ export async function attachTrailerVideoStream(
       if (events.PLAYBACK_ERROR) {
         player.on?.(events.PLAYBACK_ERROR, triggerFatalError);
       }
+      if (events.PLAYBACK_ENDED && state.manualLoop) {
+        player.on?.(events.PLAYBACK_ENDED, restartManualLoop);
+      }
       if (events.CAN_PLAY && video.autoplay !== false) {
         let startupPlayEnsured = false;
         player.on?.(events.CAN_PLAY, () => {
-          if (state.destroyed || startupPlayEnsured || !video.paused) {
+          if (isVideoStopped() || startupPlayEnsured || !video.paused) {
             return;
           }
           startupPlayEnsured = true;
           video.play?.()?.catch?.(() => {});
         });
       }
+      const shouldAutoplay = Boolean(video.autoplay) && !isVideoStopped();
       if (normalizedStartTime > 0) {
-        player.initialize(video, streamUrl, Boolean(video.autoplay), normalizedStartTime);
+        player.initialize(video, streamUrl, shouldAutoplay, normalizedStartTime);
       } else {
-        player.initialize(video, streamUrl, Boolean(video.autoplay));
+        player.initialize(video, streamUrl, shouldAutoplay);
       }
+      startWatchdog();
     } catch (_) {
       triggerFatalError();
     }
@@ -566,7 +1014,8 @@ export async function attachTrailerVideoStream(
 
   if (streamType === "hls") {
     await loadStreamingLibs({ hls: true, dash: false });
-    if (state.destroyed || video.isConnected === false) {
+    if (isVideoStopped()) {
+      destroy();
       return destroy;
     }
     const Hls = globalThis.Hls;
@@ -575,6 +1024,9 @@ export async function attachTrailerVideoStream(
         const hls = new Hls({
           enableWorker: true,
           startLevel: -1,
+          maxBufferLength: 8,
+          maxMaxBufferLength: 14,
+          backBufferLength: 4,
           ...(normalizedStartTime > 0 ? { startPosition: normalizedStartTime } : {})
         });
         state.hlsInstance = hls;
@@ -601,13 +1053,13 @@ export async function attachTrailerVideoStream(
         }
         if (Hls.Events?.MANIFEST_PARSED) {
           hls.on?.(Hls.Events.MANIFEST_PARSED, () => {
-            if (state.destroyed) {
+            if (isVideoStopped()) {
               return;
             }
             try {
               hls.startLoad?.(normalizedStartTime > 0 ? normalizedStartTime : -1);
             } catch (_) {}
-            if (video.autoplay) {
+            if (video.autoplay && !isVideoStopped()) {
               const playPromise = video.play?.();
               playPromise?.catch?.(() => {});
             }
@@ -615,6 +1067,7 @@ export async function attachTrailerVideoStream(
         }
         hls.attachMedia(video);
         hls.loadSource(streamUrl);
+        startWatchdog();
         return destroy;
       } catch (_) {
         triggerFatalError();
@@ -641,31 +1094,48 @@ export async function attachTrailerVideoStream(
       try {
         video.load?.();
       } catch (_) {}
-      if (video.autoplay) {
+      if (video.autoplay && !isVideoStopped()) {
         video.play?.()?.catch?.(() => {});
       }
+      startWatchdog();
       return destroy;
     }
   }
 
   video.src = streamUrl;
+  if (normalizedStartTime > 0) {
+    const applyMp4Seek = () => {
+      try {
+        video.currentTime = normalizedStartTime;
+      } catch (_) {}
+    };
+    if (video.readyState >= 1) {
+      applyMp4Seek();
+    } else {
+      video.addEventListener?.("loadedmetadata", applyMp4Seek, { once: true });
+    }
+  }
   try {
     video.load?.();
   } catch (_) {}
-  if (video.autoplay) {
+  if (video.autoplay && !isVideoStopped()) {
     video.play?.()?.catch?.(() => {});
   }
+  startWatchdog();
   return destroy;
 }
 
 export function resetVetroTrailerResolverCircuitBreaker() {
   circuitOpenUntilMs = 0;
   activeBaseUrl = null;
+  unreachableBaseUrlUntil.clear();
+  discoveryProbePromise = null;
 }
 
 export function __resetVetroTrailerResolverForTests() {
   resolvedTrailerCache.clear();
   unavailable422Cache.clear();
   inFlightRequests.clear();
+  lastKnownTvLanIp = "";
   resetVetroTrailerResolverCircuitBreaker();
 }

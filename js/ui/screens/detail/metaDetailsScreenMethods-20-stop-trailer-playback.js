@@ -62,9 +62,16 @@ export function createMetaDetailsScreenMethods20() {
       };
       if (this.trailerSource?.kind === "youtube") {
         this.postTrailerProxyCommand("pause");
-      } else {
+      }
+      const activeDetailVideo = this.trailerUiRefs?.video || layer?.querySelector?.("video") || null;
+      if (activeDetailVideo) {
+        activeDetailVideo.__nuvioTrailerStopped = true;
+        activeDetailVideo.autoplay = false;
         try {
-          this.trailerUiRefs?.video?.pause?.();
+          activeDetailVideo.removeAttribute?.("autoplay");
+        } catch (_) {}
+        try {
+          activeDetailVideo.pause?.();
         } catch (_) {}
       }
       if (immediateClear) {

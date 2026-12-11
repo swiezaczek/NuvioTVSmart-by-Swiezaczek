@@ -1222,3 +1222,522 @@ test("Detail playNextTrailerCandidate detaches failing YouTube iframe before asy
   );
   assert.equal(sync2.length, 0, "aborted playTrailer must not call syncTrailerDom");
 });
+
+test("resolveVetroDirectTrailer single-flights endpoint discovery, prevents 127.0.0.1 stampede, and honors AbortSignal without tripping circuit", async () => {
+  resetGlobals();
+  globalThis.__NUVIO_PLATFORM__ = "tizen";
+  globalThis.webapis = {
+    network: {
+      getIp: () => "192.0.2.10"
+    }
+  };
+
+  const requestedUrls = [];
+  let releaseLanProbe;
+  globalThis.fetch = (url, init = {}) => {
+    const str = String(url);
+    requestedUrls.push(str);
+    if (str.startsWith("http://127.0.0.1:8102/")) {
+      return Promise.reject(new Error("ERR_ADDRESS_UNREACHABLE"));
+    }
+    if (str.includes("v=probeFirst01")) {
+      return new Promise((resolve) => {
+        releaseLanProbe = () =>
+          resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              streamType: "dash",
+              url: "http://192.0.2.10:8102/mpd?token=p1"
+            })
+          });
+      });
+    }
+    if (str.includes("v=abortable001")) {
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener?.("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        streamType: "dash",
+        url: `http://192.0.2.10:8102/mpd?token=${new URL(str).searchParams.get("v")}`
+      })
+    });
+  };
+
+  // Fire 5 concurrent requests while activeBaseUrl is unknown.
+  const p1 = resolveVetroDirectTrailer({ ytId: "probeFirst01" });
+  const p2 = resolveVetroDirectTrailer({ ytId: "probeNext002" });
+  const p3 = resolveVetroDirectTrailer({ ytId: "probeNext003" });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Only ONE loopback probe and ONE LAN discovery probe may be in flight.
+  assert.equal(
+    requestedUrls.filter((u) => u.startsWith("http://127.0.0.1:8102/")).length,
+    1,
+    "concurrent callers must not stampede unreachable 127.0.0.1:8102"
+  );
+  assert.equal(requestedUrls.length, 2);
+
+  releaseLanProbe();
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1?.kind, "video");
+  assert.equal(r2?.kind, "video");
+  assert.equal(r3?.kind, "video");
+  assert.equal(
+    requestedUrls.filter((u) => u.startsWith("http://127.0.0.1:8102/")).length,
+    1,
+    "subsequent callers must use pinned LAN IP without retrying loopback"
+  );
+
+  // Aborting an in-flight request via AbortSignal must NOT clear activeBaseUrl or open the circuit breaker.
+  const ac = new AbortController();
+  const abortedLookup = resolveVetroDirectTrailer({ ytId: "abortable001", signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  ac.abort();
+  assert.equal(await abortedLookup, null);
+
+  const afterAbort = await resolveVetroDirectTrailer({ ytId: "afterAbort01" });
+  assert.equal(afterAbort?.kind, "video");
+  assert.equal(
+    requestedUrls.filter((u) => u.startsWith("http://127.0.0.1:8102/")).length,
+    1,
+    "caller abort must preserve pinned activeBaseUrl"
+  );
+
+  // When both loopback and LAN fail on discovery, concurrent waiters must short-circuit on the opened circuit breaker.
+  resetVetroTrailerResolverCircuitBreaker();
+  requestedUrls.length = 0;
+  let rejectLanFail;
+  globalThis.fetch = (url) => {
+    const str = String(url);
+    requestedUrls.push(str);
+    if (str.startsWith("http://127.0.0.1:8102/")) {
+      return Promise.reject(new Error("ERR_ADDRESS_UNREACHABLE"));
+    }
+    return new Promise((_, reject) => {
+      rejectLanFail = () => reject(new Error("ERR_CONNECTION_TIMED_OUT"));
+    });
+  };
+  const f1 = resolveVetroDirectTrailer({ ytId: "deadProbe001" });
+  const f2 = resolveVetroDirectTrailer({ ytId: "deadProbe002" });
+  const f3 = resolveVetroDirectTrailer({ ytId: "deadProbe003" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(requestedUrls.length, 2, "only single discovery probe must touch network");
+  rejectLanFail();
+  assert.deepEqual(await Promise.all([f1, f2, f3]), [null, null, null]);
+  assert.equal(
+    requestedUrls.length,
+    2,
+    "waiters must see opened circuit breaker and make 0 additional requests"
+  );
+
+  resetGlobals();
+});
+
+test("attachTrailerVideoStream respects stopped videos, configures bounded DASH buffer + manual loop, and recovers/fails stalled playback", async () => {
+  resetGlobals();
+  const dashHandlers = {};
+  let initCalls = 0;
+  let lastSettings = null;
+  let seekCalls = [];
+  let resetCalls = 0;
+  let destroyCalls = 0;
+  const mockDashPlayer = {
+    updateSettings: (cfg) => {
+      lastSettings = cfg;
+    },
+    on: (ev, fn) => {
+      dashHandlers[ev] = fn;
+    },
+    initialize: () => {
+      initCalls += 1;
+    },
+    seek: (t) => {
+      seekCalls.push(t);
+    },
+    reset: () => {
+      resetCalls += 1;
+    },
+    destroy: () => {
+      destroyCalls += 1;
+    }
+  };
+  globalThis.dashjs = {
+    Debug: { LOG_LEVEL_NONE: 0 },
+    MediaPlayer: Object.assign(() => ({ create: () => mockDashPlayer }), {
+      events: {
+        ERROR: "error",
+        PLAYBACK_ERROR: "playbackError",
+        CAN_PLAY: "canPlay",
+        PLAYBACK_ENDED: "playbackEnded"
+      }
+    })
+  };
+
+  // 1. Stopped video must not be played when CAN_PLAY arrives.
+  const stoppedVideo = createMockElement("video");
+  stoppedVideo.loop = true;
+  stoppedVideo.paused = true;
+  stoppedVideo.currentTime = 0;
+  await attachTrailerVideoStream(
+    stoppedVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=1" },
+    { watchdogPollMs: 5000 }
+  );
+  assert.equal(initCalls, 1);
+  assert.equal(lastSettings?.streaming?.buffer?.bufferTimeDefault, 6);
+  assert.equal(lastSettings?.streaming?.gaps?.jumpGaps, true);
+  assert.equal(
+    stoppedVideo.loop,
+    false,
+    "DASH must disable native HTML loop to prevent MSE EOF deadlock"
+  );
+
+  stoppedVideo.__nuvioTrailerStopped = true;
+  dashHandlers.canPlay?.();
+  assert.equal(stoppedVideo.playCalls || 0, 0, "CAN_PLAY must never resume a stopped trailer");
+
+  // Manual loop on ended (when not stopped) seeks back to 0 and plays.
+  stoppedVideo.__nuvioTrailerStopped = false;
+  dashHandlers.playbackEnded?.();
+  assert.deepEqual(seekCalls, [0]);
+  assert.equal(stoppedVideo.playCalls, 1);
+
+  destroyTrailerVideoStream(stoppedVideo);
+  assert.equal(resetCalls, 1);
+  assert.equal(destroyCalls, 1);
+
+  // 2. Startup stall watchdog fires onFatalError when playback never advances.
+  const stalledStartupVideo = createMockElement("video");
+  stalledStartupVideo.paused = false;
+  stalledStartupVideo.currentTime = 0;
+  let startupFatals = 0;
+  await attachTrailerVideoStream(
+    stalledStartupVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=2" },
+    {
+      startupTimeoutMs: 220,
+      watchdogPollMs: 50,
+      onFatalError: () => {
+        startupFatals += 1;
+      }
+    }
+  );
+  await new Promise((r) => setTimeout(r, 320));
+  assert.equal(
+    startupFatals,
+    1,
+    "startup watchdog must fire onFatalError when trailer hangs at 0s"
+  );
+  destroyTrailerVideoStream(stalledStartupVideo);
+
+  // 3. Mid-playback freeze watchdog attempts gap/seek recovery first, then fires onFatalError if still frozen.
+  const frozenVideo = createMockElement("video");
+  frozenVideo.paused = false;
+  frozenVideo.currentTime = 0;
+  frozenVideo.buffered = {
+    length: 1,
+    start: () => 2.5,
+    end: () => 8.0
+  };
+  seekCalls = [];
+  let frozenFatals = 0;
+  await attachTrailerVideoStream(
+    frozenVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=3" },
+    {
+      startupTimeoutMs: 500,
+      stallRecoverMs: 120,
+      stallFatalMs: 260,
+      watchdogPollMs: 50,
+      onFatalError: () => {
+        frozenFatals += 1;
+      }
+    }
+  );
+  // Advance to 2.0s so playback is marked started, then freeze at 2.0s.
+  frozenVideo.currentTime = 2.0;
+  frozenVideo.dispatchEvent("timeupdate");
+  await new Promise((r) => setTimeout(r, 170));
+  assert.ok(
+    seekCalls.some((t) => t > 2.5 && t < 2.6),
+    "mid-playback watchdog must try jumping small buffered gap before giving up"
+  );
+  assert.equal(frozenFatals, 0, "must allow recovery window before firing fatal");
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(frozenFatals, 1, "unrecoverable mid-playback freeze must fire onFatalError");
+  destroyTrailerVideoStream(frozenVideo);
+
+  resetGlobals();
+});
+
+test("resolveVetroDirectTrailer serializes discovery after probe abort, ignores aborted in-flight revisit, and invalidates cache on fatal stream error", async () => {
+  resetGlobals();
+  globalThis.__NUVIO_PLATFORM__ = "tizen";
+  globalThis.webapis = {
+    network: {
+      getIp: () => "192.0.2.10"
+    }
+  };
+
+  const lanInFlight = [];
+  let lanCalls = 0;
+  globalThis.fetch = (url, init = {}) => {
+    const str = String(url);
+    if (str.startsWith("http://127.0.0.1:8102/")) {
+      return Promise.reject(new Error("ERR_ADDRESS_UNREACHABLE"));
+    }
+    lanCalls += 1;
+    const vid = new URL(str).searchParams.get("v");
+    return new Promise((resolve, reject) => {
+      const entry = {
+        vid,
+        resolve: () =>
+          resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              streamType: "dash",
+              url: `http://192.0.2.10:8102/mpd?token=${vid}_${lanCalls}`
+            })
+          })
+      };
+      lanInFlight.push(entry);
+      init?.signal?.addEventListener?.("abort", () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+      });
+    });
+  };
+
+  // 1. First discovery caller aborts mid-probe while 2 other callers are waiting;
+  //    only ONE of the awakened callers may start the next discovery probe.
+  const ac1 = new AbortController();
+  const d1 = resolveVetroDirectTrailer({ ytId: "discAbort01", signal: ac1.signal });
+  const d2 = resolveVetroDirectTrailer({ ytId: "discWait002" });
+  const d3 = resolveVetroDirectTrailer({ ytId: "discWait003" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lanInFlight.length, 1);
+
+  ac1.abort();
+  assert.equal(await d1, null);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(
+    lanInFlight.length,
+    2,
+    "only one waiter may run the replacement discovery probe (no stampede)"
+  );
+
+  lanInFlight[1].resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lanInFlight.length, 3, "second waiter runs after activeBaseUrl is pinned");
+  lanInFlight[2].resolve();
+  const [res2, res3] = await Promise.all([d2, d3]);
+  assert.equal(res2?.kind, "video");
+  assert.equal(res3?.kind, "video");
+
+  // 2. Synchronous abort + immediate revisit of the same ytId must NOT reuse aborted inFlight entry.
+  const acBounce = new AbortController();
+  const firstBounce = resolveVetroDirectTrailer({ ytId: "bounceVid01", signal: acBounce.signal });
+  acBounce.abort();
+  const secondBounce = resolveVetroDirectTrailer({ ytId: "bounceVid01" });
+  await new Promise((r) => setTimeout(r, 10));
+  const latestBounceReq = lanInFlight.findLast((e) => e.vid === "bounceVid01");
+  assert.ok(latestBounceReq, "immediate revisit must launch a fresh request");
+  latestBounceReq.resolve();
+  assert.equal(await firstBounce, null);
+  const secondBounceRes = await secondBounce;
+  assert.equal(secondBounceRes?.kind, "video");
+
+  // 3. Fatal playback error invalidates resolvedTrailerCache for that ytId so next lookup fetches fresh.
+  const cachedBeforeFatal = await resolveVetroDirectTrailer({ ytId: "bounceVid01" });
+  assert.equal(cachedBeforeFatal?.url, secondBounceRes?.url);
+  const fatalVideo = createMockElement("video");
+  await attachTrailerVideoStream(fatalVideo, secondBounceRes, {
+    watchdogPollMs: 5000,
+    onFatalError: () => {}
+  });
+  fatalVideo.dispatchEvent("error");
+  destroyTrailerVideoStream(fatalVideo);
+
+  const countBeforeRefresh = lanCalls;
+  const refreshedPromise = resolveVetroDirectTrailer({ ytId: "bounceVid01" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(
+    lanCalls,
+    countBeforeRefresh + 1,
+    "fatal stream error must evict dead cached URL so revisit re-resolves"
+  );
+  lanInFlight.at(-1).resolve();
+  const refreshed = await refreshedPromise;
+  assert.notEqual(refreshed?.url, secondBounceRes?.url);
+
+  resetGlobals();
+});
+
+test("attachTrailerVideoStream handles startTime handoff stall vs intentional pause and coalesces DASH EOF loop restarts", async () => {
+  resetGlobals();
+  const dashHandlers = {};
+  let lastSettings = null;
+  let seekCalls = [];
+  const mockDashPlayer = {
+    updateSettings: (cfg) => {
+      lastSettings = cfg;
+    },
+    on: (ev, fn) => {
+      dashHandlers[ev] = fn;
+    },
+    initialize: () => {},
+    seek: (t) => {
+      seekCalls.push(t);
+    },
+    reset: () => {},
+    destroy: () => {}
+  };
+  globalThis.dashjs = {
+    Debug: { LOG_LEVEL_NONE: 0 },
+    MediaPlayer: Object.assign(() => ({ create: () => mockDashPlayer }), {
+      events: {
+        ERROR: "error",
+        PLAYBACK_ERROR: "playbackError",
+        CAN_PLAY: "canPlay",
+        PLAYBACK_ENDED: "playbackEnded"
+      }
+    })
+  };
+
+  // 1. Hand-off seek to startTime=15 that stays stuck at 15.0 (paused) must NOT falsely set startedPlayback.
+  const handoffVideo = createMockElement("video");
+  handoffVideo.paused = true;
+  handoffVideo.currentTime = 0;
+  let handoffFatals = 0;
+  await attachTrailerVideoStream(
+    handoffVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=h1" },
+    {
+      startTime: 15,
+      startupTimeoutMs: 220,
+      watchdogPollMs: 50,
+      onFatalError: () => {
+        handoffFatals += 1;
+      }
+    }
+  );
+  assert.equal(lastSettings?.streaming?.buffer?.avoidCurrentTimeRangePruning, true);
+  assert.equal(lastSettings?.streaming?.gaps?.enableStallFix, true);
+  assert.equal(lastSettings?.streaming?.fragmentRequestTimeout, 8000);
+
+  // Seek lands at 15.0 but never plays past 15.0.
+  handoffVideo.currentTime = 15.0;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(
+    handoffFatals,
+    1,
+    "handoff stuck at startTime=15 must trigger startup fatal instead of falsely marking started"
+  );
+  destroyTrailerVideoStream(handoffVideo);
+
+  // 2. Intentional manual pause AFTER playback advances past startTime must NOT trigger onFatalError.
+  const manualPauseVideo = createMockElement("video");
+  manualPauseVideo.paused = false;
+  manualPauseVideo.currentTime = 15.0;
+  let pauseFatals = 0;
+  await attachTrailerVideoStream(
+    manualPauseVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=h2" },
+    {
+      startTime: 15,
+      startupTimeoutMs: 220,
+      stallRecoverMs: 100,
+      stallFatalMs: 220,
+      watchdogPollMs: 50,
+      onFatalError: () => {
+        pauseFatals += 1;
+      }
+    }
+  );
+  manualPauseVideo.currentTime = 16.2;
+  manualPauseVideo.dispatchEvent("timeupdate");
+  manualPauseVideo.paused = true;
+  await new Promise((r) => setTimeout(r, 320));
+  assert.equal(pauseFatals, 0, "intentional pause after playback starts must not trigger fatal");
+  destroyTrailerVideoStream(manualPauseVideo);
+
+  // 3. Native ended + dash.js PLAYBACK_ENDED back-to-back must coalesce into a single seek(0) + play().
+  seekCalls = [];
+  const loopVideo = createMockElement("video");
+  loopVideo.loop = true;
+  loopVideo.paused = false;
+  loopVideo.currentTime = 30;
+  await attachTrailerVideoStream(
+    loopVideo,
+    { kind: "video", streamType: "dash", url: "http://192.0.2.10:8102/mpd?token=h3" },
+    { watchdogPollMs: 5000 }
+  );
+  loopVideo.dispatchEvent("ended");
+  dashHandlers.playbackEnded?.();
+  assert.deepEqual(seekCalls, [0], "native ended + PLAYBACK_ENDED must only issue seek(0) once");
+  assert.equal(loopVideo.playCalls, 1, "manual loop restart must only call play() once");
+  destroyTrailerVideoStream(loopVideo);
+
+  resetGlobals();
+});
+
+test("stopPostPlayTrailer marks <video> stopped and clears autoplay immediately during exit fade", async () => {
+  const src05 = (
+    await readFile(
+      new URL(
+        "../../ui/screens/player/playerScreenMethods-05-schedule-post-play-long-press.js",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  )
+    .replace(/^import [\s\S]*?from\s+["'][^"']+["'];\r?\n/gm, "")
+    .replace(/^export /gm, "");
+
+  const ctx = vm.createContext({
+    setTimeout,
+    clearTimeout,
+    internals: {
+      destroyTrailerVideoStream: () => {}
+    },
+    attachTrailerVideoSource: () => {},
+    detachTrailerVideoSource: () => {}
+  });
+  vm.runInContext(src05, ctx);
+  const methods = ctx.createPlayerScreenMethods05();
+  const video = createMockElement("video");
+  video.autoplay = true;
+  let pauseCalls = 0;
+  video.pause = () => {
+    pauseCalls += 1;
+    video.paused = true;
+  };
+  const screen = {
+    ...methods,
+    postPlayTrailerGeneration: 1,
+    postPlayTrailerMedia: { kind: "direct", node: video, auto: true },
+    postPlayTrailerPendingNode: null,
+    postPlayTrailerExitTimer: null,
+    postPlayPendingCleanupFn: null,
+    uiRefs: { postPlay: { querySelector: () => null } }
+  };
+  screen.stopPostPlayTrailer();
+  assert.equal(video.__nuvioTrailerStopped, true);
+  assert.equal(video.autoplay, false);
+  assert.equal(pauseCalls, 1);
+  screen.clearPostPlayTrailerExitTimer();
+});
