@@ -221,6 +221,7 @@ export function createMetaDetailsScreenMethods03() {
         this.seriesRatingsBySeason = {};
       }
       this.render(meta);
+      this.applyPreferredEpisodeFocus?.();
       this.isLoadingDetail = false;
       void this.refreshLibraryMembership(token);
       this.refreshRatingSource();
@@ -289,6 +290,7 @@ export function createMetaDetailsScreenMethods03() {
         this.selectedRatingSeason = this.selectedRatingSeason || this.selectedSeason || 1;
         this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(latestProgress);
         this.updateRenderedDetailSections(this.meta);
+        this.applyPreferredEpisodeFocus?.();
         void this.loadMdbListRatings(this.meta, token, ratingsPromise);
         void this.refreshTrailerSource(this.meta, token);
         void this.loadTraktComments({ force: true });

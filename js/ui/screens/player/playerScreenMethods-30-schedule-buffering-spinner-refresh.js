@@ -83,7 +83,9 @@ export function createPlayerScreenMethods30() {
         this.seekLoadingWatchdogRetryBaseAt = now;
         this.seekLoadingWatchdogLastSeconds = null;
       }
-      PlayerController.setStartupAudioGate?.(false, { resume });
+      // A user pause during the loading overlay must survive the gate release;
+      // otherwise the heartbeat's release tick starts the film again.
+      PlayerController.setStartupAudioGate?.(false, { resume: resume && !this.paused });
     },
     syncStartupGateAndParentalGuide() {
       // Track discovery can finish after the loading overlay is gone, so the

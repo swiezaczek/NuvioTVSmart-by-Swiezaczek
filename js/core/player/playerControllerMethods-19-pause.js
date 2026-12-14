@@ -6,7 +6,8 @@ export function createPlayerControllerMethods19() {
     CloudLibraryPlaybackProgressStore,
     CloudLibraryPlaybackSessionStore,
     cloudPlaybackFileForSession,
-    MIN_PROGRESS_SYNC_DURATION_MS
+    MIN_PROGRESS_SYNC_DURATION_MS,
+    WatchProgressSyncService
   } = internals;
 
   return {
@@ -33,6 +34,7 @@ export function createPlayerControllerMethods19() {
           // (throws PLAYER_ERROR_INVALID_STATE). Record the user's pause intent
           // so seek settle applies it cleanly without losing the command.
           this.avplayPendingPlaybackAction = "pause";
+          this.avplayPauseAfterSeek = true;
           this.avplayStartAfterSeek = null;
           this.setVetroAudioBridgePausedIntent?.(true);
           this.isPlaying = false;
@@ -43,6 +45,7 @@ export function createPlayerControllerMethods19() {
         }
         this.avplayPendingPlaybackAction = null;
         try {
+          this.avplayPauseAfterSeek = false;
           avplay.pause?.();
           this.notifyVetroAudioBridgePause?.();
           this.isPlaying = false;
@@ -102,6 +105,7 @@ export function createPlayerControllerMethods19() {
           // (throws PLAYER_ERROR_INVALID_STATE). Record the resume intent so
           // seek settle starts playback immediately once the seek finishes.
           this.avplayPendingPlaybackAction = "play";
+          this.avplayPauseAfterSeek = false;
           this.setVetroAudioBridgePausedIntent?.(false);
           this.isPlaying = true;
           this.syncPlaybackKeepAwake();
@@ -110,6 +114,22 @@ export function createPlayerControllerMethods19() {
         this.avplayPendingPlaybackAction = null;
         try {
           const playToken = this.playRequestToken;
+          this.avplayPauseAfterSeek = false;
+          if (this.avplaySeekInFlight) {
+            // Samsung forbids play() while seekTo() is pending. Queue the start
+            // and let the seek callback resume at the requested position.
+            this.avplayStartAfterSeek = { syncTracks: true };
+            this.isPlaying = true;
+            this.syncPlaybackKeepAwake();
+            return true;
+          }
+          if (Number(this.avplayDeferredSeekMs || 0) > 0) {
+            // A pause during the deferred resume seek left it queued: land it
+            // before starting instead of playing from 0.
+            this.isPlaying = true;
+            this.syncPlaybackKeepAwake();
+            return this.startPreparedAvPlayPlayback({ syncTracks: true });
+          }
           avplay.play?.();
           this.notifyVetroAudioBridgePlay?.();
           this.isPlaying = true;
@@ -353,6 +373,9 @@ export function createPlayerControllerMethods19() {
         syncRemote: forceCloudSync ? true : allowCloudSync
       });
       if (forceCloudSync && String(context?.itemType || "").toLowerCase() !== "cloud") {
+        // Send this title first and keep the request alive: a TV switched off
+        // from playback suspends the page right after the visibility change.
+        await WatchProgressSyncService.pushLatest(null, { keepalive: true });
         await this.pushProgressIfDue(true);
       }
       return true;

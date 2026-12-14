@@ -57,6 +57,18 @@ function isTvRuntimeForWarmup(options = {}) {
   );
 }
 
+function supportsDashRuntime() {
+  const match = String(globalThis.navigator?.userAgent || "").match(
+    /(?:Chrome|Chromium)\/(\d{2,3})/i
+  );
+  if (!match) {
+    return true;
+  }
+  // dash.js's legacy build still needs syntax and APIs that Chromium 38/47
+  // do not provide. Loading it there only produces a parse error.
+  return Number(match[1]) >= 56;
+}
+
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
@@ -103,7 +115,10 @@ function ensureStreamingLibrary(entry) {
 }
 
 export async function loadStreamingLibs({ hls = true, dash = true } = {}) {
-  const requiredLibraryIds = new Set([...(hls ? ["hls"] : []), ...(dash ? ["dash"] : [])]);
+  const requiredLibraryIds = new Set([
+    ...(hls ? ["hls"] : []),
+    ...(dash && supportsDashRuntime() ? ["dash"] : [])
+  ]);
   for (const entry of STREAMING_LIBS) {
     if (!requiredLibraryIds.has(entry.id) || entry.isLoaded()) {
       continue;
@@ -124,12 +139,12 @@ export function warmStreamingLibs(options = {}) {
   const requestedDelay = options?.delayMs ?? 1200;
   const parsedDelay = Number(requestedDelay);
   const baseDelayMs = Number.isFinite(parsedDelay) ? Math.max(0, parsedDelay) : 1200;
-  const isTv = isTvRuntimeForWarmup(options);
+  const isTv = isTvRuntimeForWarmup(options) && supportsDashRuntime();
 
   if (!isTv) {
     const startWarmup = () => {
       streamingLibsWarmupScheduled = false;
-      void loadStreamingLibs();
+      void loadStreamingLibs({ dash: supportsDashRuntime() });
     };
     setTimeout(() => {
       if (STREAMING_LIBS.every((entry) => entry.isLoaded())) {
@@ -233,6 +248,10 @@ export function warmStreamingLibs(options = {}) {
   };
 
   const loadDashWhenQuiet = () => {
+    if (!supportsDashRuntime()) {
+      finishWarmup();
+      return;
+    }
     runWhenQuiet(() => {
       void loadStreamingLibs({ hls: false, dash: true }).finally(finishWarmup);
     });

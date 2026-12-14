@@ -185,7 +185,8 @@ export function createHomeScreenMethods23() {
       let legacyRowsPayload = null;
 
       if (this.isInitialHomeLoading) {
-        mainContentMarkup = renderHomeLoadingState();
+        const bootGuard = globalThis.NuvioBootGuard;
+        mainContentMarkup = bootGuard?.isSplashVisible() && bootGuard.isStartupSplashEnabled?.() !== false ? "" : renderHomeLoadingState();
         this.catalogSeeAllMap = new Map();
       } else if (this.layoutMode === "modern") {
         let mountedRowItemCounts = null;

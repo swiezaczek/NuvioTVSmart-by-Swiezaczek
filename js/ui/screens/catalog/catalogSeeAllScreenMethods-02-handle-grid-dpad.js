@@ -10,6 +10,7 @@ export function createCatalogSeeAllScreenMethods02() {
     posterItemFromNode,
     PosterOptionsDialogController,
     isTitleItemWatched,
+    renderTitleStatusBadge,
     renderTitleWatchedBadge,
     renderLoadingIndicator,
     POSTER_HOLD_DELAY_MS,
@@ -258,7 +259,13 @@ export function createCatalogSeeAllScreenMethods02() {
                       ? `<img class="seeall-card-poster-image"${posterFallbackAttributes(item)} src="${escapeHtml(item.poster)}" alt="" loading="lazy" decoding="async" />`
                       : `<div class="seeall-card-poster placeholder"></div>`
                   }
-                  ${isTitleItemWatched(item, this.watchedTitleIds) ? renderTitleWatchedBadge() : ""}
+                  ${
+                    typeof renderTitleStatusBadge === "function"
+                      ? renderTitleStatusBadge(item, this.watchedTitleIds)
+                      : isTitleItemWatched(item, this.watchedTitleIds)
+                        ? renderTitleWatchedBadge()
+                        : ""
+                  }
                 </div>
                 ${
                   this.layoutPrefs?.posterLabelsEnabled !== false
