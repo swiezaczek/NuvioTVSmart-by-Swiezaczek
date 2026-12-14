@@ -232,7 +232,14 @@ export function createPlayerScreenMethods50() {
         this.invalidateTrackDialogCaches();
         this.syncTrackState();
         this.applyStartupAudioPreference();
+        if (this.startupTrackPreferenceReady) {
+          this.applyStartupSubtitlePreference?.();
+        }
         this.renderControlButtons();
+        if (this.subtitleDialogVisible) {
+          this.restoreSubtitleDialogFocus?.();
+          this.renderSubtitleDialog?.();
+        }
         if (this.audioDialogVisible) {
           this.renderAudioDialog();
         }

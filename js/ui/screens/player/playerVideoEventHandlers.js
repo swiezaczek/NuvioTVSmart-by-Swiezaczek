@@ -67,7 +67,14 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
       this.pendingWebOsAudioSelection = null;
       console.warn("webOS audio track selection failed", detail?.error || detail);
       this.invalidateTrackDialogCaches();
+      if (this.startupTrackPreferenceReady && !this.startupSubtitlePreferenceApplied) {
+        this.applyStartupSubtitlePreference?.();
+      }
       this.renderControlButtons();
+      if (this.subtitleDialogVisible) {
+        this.restoreSubtitleDialogFocus?.();
+        this.renderSubtitleDialog?.();
+      }
       this.renderAudioDialog();
       if (this.startupAudioGateActive && this.startupAudioPreferenceApplied) {
         this.scheduleLoadingCompletionCheck(0, { force: true });

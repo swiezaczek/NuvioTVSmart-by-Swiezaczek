@@ -227,12 +227,18 @@ export function createPlayerScreenMethods30() {
             return false;
           }
           this.applyStartupAudioFallback();
+          if (this.startupAudioPreferenceApplied && this.startupTrackPreferenceReady && !this.startupSubtitlePreferenceApplied) {
+            this.applyStartupSubtitlePreference?.();
+          }
         }
         return Boolean(this.startupAudioPreferenceApplied) && !pendingAudioSelection;
       }
       if (gateDeadlineExpired && !pendingAudioSelection) {
         if (!this.startupAudioPreferenceApplied) {
           this.applyStartupAudioFallback();
+          if (this.startupAudioPreferenceApplied && this.startupTrackPreferenceReady && !this.startupSubtitlePreferenceApplied) {
+            this.applyStartupSubtitlePreference?.();
+          }
         }
         return Boolean(this.startupAudioPreferenceApplied) && Number.isFinite(readyState) && readyState >= 2;
       }

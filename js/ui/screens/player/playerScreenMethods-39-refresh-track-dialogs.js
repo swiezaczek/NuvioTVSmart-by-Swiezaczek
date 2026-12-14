@@ -243,12 +243,14 @@ export function createPlayerScreenMethods39() {
 
         const now = Date.now();
         const canDiscoverEmbeddedTracks = this.canDiscoverEmbeddedSubtitleTracks() || this.canDiscoverEmbeddedAudioTracks();
+        const probeUrl = typeof this.getTrackProbeUrl === "function" ? this.getTrackProbeUrl() : "";
+        const embeddedTracksMissing =
+          (this.embeddedSubtitleTracks.length <= 0 && this.embeddedAudioTracks.length <= 0) ||
+          (this.canDiscoverEmbeddedSubtitleTracks() &&
+            this.embeddedSubtitleTracks.length <= 0 &&
+            (!probeUrl || this.lastEmbeddedTrackProbeUrl !== probeUrl));
         const shouldRetryEmbeddedTracks =
-          canDiscoverEmbeddedTracks &&
-          this.embeddedSubtitleTracks.length <= 0 &&
-          this.embeddedAudioTracks.length <= 0 &&
-          !this.embeddedSubtitleLoading &&
-          !this.embeddedAudioLoading;
+          canDiscoverEmbeddedTracks && embeddedTracksMissing && !this.embeddedSubtitleLoading && !this.embeddedAudioLoading;
         const webOsEngineFsEmbeddedTrackDiscoveryPending = this.isWebOsEngineFsEmbeddedTrackDiscoveryPending();
         if (shouldRetryEmbeddedTracks && now - Number(this.lastEmbeddedTrackRetryAt || 0) >= 1200) {
           this.lastEmbeddedTrackRetryAt = now;

@@ -214,9 +214,14 @@ export function createPlayerControllerMethods08() {
       this.avplaySubtitlesSilent = false;
       this.avplayNativeSubtitleRendering = false;
       this.avplaySubtitleRenderMode = "native";
+      this.avplaySubtitleKeepSilent = false;
       this.avplayExternalSubtitlePath = "";
       this.avplayExternalSubtitleDelayMs = 0;
       this.appliedAvPlayExternalSubtitleDelayKey = "";
+      this.avplayTrackSyncAt = 0;
+      this.avplayTotalTracksSignature = null;
+      this.avplayCachedAudioTracks = null;
+      this.avplayCachedSubtitleTracks = null;
       this.avplayReady = false;
       this.avplayPlaybackStarted = false;
       this.avplayInitialBufferingStarted = false;

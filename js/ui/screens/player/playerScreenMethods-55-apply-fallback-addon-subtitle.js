@@ -1,6 +1,8 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
+const MAX_STARTUP_ADDON_SUBTITLE_FALLBACK_ATTEMPTS = 4;
+
 export function createPlayerScreenMethods55() {
   const {
     PlayerController,
@@ -90,6 +92,39 @@ export function createPlayerScreenMethods55() {
           this.renderSubtitleDialog();
           return;
         }
+        // AVPlay does not render HTML5 <video><track> cues. If neither the HTML
+        // overlay nor a local AVPlay external subtitle path could be applied,
+        // clear the failed selection instead of leaving it checked and invisible,
+        // and let startup/restored selection fall back to a peer subtitle.
+        if (this.selectedAddonSubtitleId === subtitleId) {
+          this.selectedAddonSubtitleId = null;
+        }
+        this.selectedSubtitleTrackIndex = -1;
+        this.selectedEmbeddedSubtitleTrackIndex = -1;
+        this.selectedManifestSubtitleTrackId = null;
+        this.invalidateTrackDialogCaches?.();
+        if (startupSelection) {
+          if (!(this.failedStartupAddonSubtitleIds instanceof Set)) {
+            this.failedStartupAddonSubtitleIds = new Set();
+          }
+          if (subtitleId) {
+            this.failedStartupAddonSubtitleIds.add(String(subtitleId).trim());
+          }
+          if (subtitle?.url) {
+            this.failedStartupAddonSubtitleIds.add(String(subtitle.url).trim());
+          }
+          this.startupAddonSubtitleFailureCount = Number(this.startupAddonSubtitleFailureCount || 0) + 1;
+          if (this.startupAddonSubtitleFailureCount >= MAX_STARTUP_ADDON_SUBTITLE_FALLBACK_ATTEMPTS) {
+            this.startupAddonSubtitleFallbackExhausted = true;
+          }
+          if (this.playerRouteActive !== false) {
+            this.startupSubtitlePreferenceApplied = false;
+            this.applyStartupSubtitlePreference?.();
+          }
+        }
+        this.renderControlButtons?.();
+        this.renderSubtitleDialog?.();
+        return;
       }
 
       const video = PlayerController.video;

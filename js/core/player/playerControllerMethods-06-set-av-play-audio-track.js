@@ -257,7 +257,7 @@ export function createPlayerControllerMethods06() {
       });
       if (!canApplyNow || shouldDeferUntilPlay) {
         this.pendingAvPlaySubtitleTrackIndex = canonicalIndex;
-        this.pendingAvPlaySubtitleReactivation = shouldForceSubtitleReactivation;
+        this.pendingAvPlaySubtitleReactivation = shouldForceSubtitleReactivation || !this.avplayNativeSubtitleRendering;
         this.selectedAvPlaySubtitleTrackIndex = canonicalIndex;
         this.avplaySubtitlesSilent = false;
         this.selectedWebOsEmbeddedSubtitleTrackIndex = -1;

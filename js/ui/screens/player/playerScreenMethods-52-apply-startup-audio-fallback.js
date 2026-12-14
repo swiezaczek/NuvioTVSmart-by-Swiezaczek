@@ -14,6 +14,7 @@ export function createPlayerScreenMethods52() {
     normalizeSubtitleTextOpacity,
     SUBTITLE_LANGUAGE_OFF_KEY,
     isAssSubtitleCodec,
+    isTizenEmbeddedTextSubtitleFallbackTrack,
     t,
     normalizeComparableText,
     formatSubtitleDelay,
@@ -59,13 +60,78 @@ export function createPlayerScreenMethods52() {
       this.startupAudioPreferenceApplied = true;
       return true;
     },
+    isFailedStartupAddonSubtitleOption(option) {
+      if (!option || option.sourceType !== "addon") {
+        return false;
+      }
+      if (this.startupAddonSubtitleFallbackExhausted) {
+        return true;
+      }
+      if (!(this.failedStartupAddonSubtitleIds instanceof Set) || !this.failedStartupAddonSubtitleIds.size) {
+        return false;
+      }
+      const entry = option.entry || {};
+      const track = entry.track || {};
+      const candidates = [entry.subtitleId, track.id, track.url, option.id]
+        .filter(Boolean)
+        .map((value) => String(value).trim())
+        .filter(Boolean);
+      return candidates.some((key) => this.failedStartupAddonSubtitleIds.has(key));
+    },
+    needsAvPlayStartupSubtitleActivation(option) {
+      if (
+        !Environment.isTizen() ||
+        typeof PlayerController.isUsingAvPlay !== "function" ||
+        !PlayerController.isUsingAvPlay() ||
+        !option?.entry ||
+        !Object.prototype.hasOwnProperty.call(option.entry, "avplaySubtitleTrackIndex")
+      ) {
+        return false;
+      }
+      const targetTrackIndex = Number(option.entry.avplaySubtitleTrackIndex);
+      if (!Number.isFinite(targetTrackIndex) || targetTrackIndex < 0) {
+        return false;
+      }
+      const tizenEmbeddedTrack =
+        typeof this.getEmbeddedSubtitleTrackForAvPlayTrack === "function"
+          ? this.getEmbeddedSubtitleTrackForAvPlayTrack(option.entry.track || {}, targetTrackIndex)
+          : null;
+      if (tizenEmbeddedTrack?.bitmapSubtitleFormat === "vobsub") {
+        return this.bitmapSubtitleTrack !== tizenEmbeddedTrack;
+      }
+      if (typeof isTizenEmbeddedTextSubtitleFallbackTrack === "function" && isTizenEmbeddedTextSubtitleFallbackTrack(tizenEmbeddedTrack)) {
+        return this.webOsEmbeddedTextSubtitleTrack !== tizenEmbeddedTrack;
+      }
+      const desiredRenderMode =
+        String(this.subtitleRenderMode || "native")
+          .trim()
+          .toLowerCase() === "html"
+          ? "html"
+          : "native";
+      if (
+        Number(PlayerController.pendingAvPlaySubtitleTrackIndex) === targetTrackIndex ||
+        Number(PlayerController.desiredAvPlaySubtitleTrackIndex) === targetTrackIndex
+      ) {
+        return PlayerController.avplaySubtitleRenderMode !== desiredRenderMode;
+      }
+      if (desiredRenderMode === "native") {
+        return !PlayerController.avplayNativeSubtitleRendering;
+      }
+      return (
+        PlayerController.avplaySubtitleRenderMode !== "html" ||
+        Boolean(PlayerController.avplayNativeSubtitleRendering) ||
+        !PlayerController.shouldRenderAvPlaySubtitleCallbacksInHtml?.()
+      );
+    },
     findStartupPreferredSubtitleOption(targets = this.getStartupAutoSelectSubtitleLanguageTargets(), mode = "language") {
       const normalizedTargets = Array.isArray(targets) ? targets.filter(Boolean) : [];
       if (!normalizedTargets.length) {
         return null;
       }
 
-      const options = this.collectSubtitleOptionItems().filter((entry) => entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY);
+      const options = this.collectSubtitleOptionItems().filter(
+        (entry) => entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY && !this.isFailedStartupAddonSubtitleOption(entry)
+      );
       const matchTarget = (entry, target) => this.matchesStartupSubtitleTarget(entry, target);
       const findMatch = (target, { sourceType = null, forced = null } = {}) =>
         options.find((entry) => {
@@ -175,7 +241,11 @@ export function createPlayerScreenMethods52() {
     },
     findRememberedAddonSubtitleOption(preference = {}, { languageFallback = true } = {}) {
       const options = this.collectSubtitleOptionItems().filter(
-        (entry) => entry.sourceType === "addon" && !entry.disabled && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
+        (entry) =>
+          entry.sourceType === "addon" &&
+          !entry.disabled &&
+          entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY &&
+          !this.isFailedStartupAddonSubtitleOption(entry)
       );
       const exactText = (value) => String(value ?? "").trim();
       const targetId = exactText(preference.addonId);
@@ -211,7 +281,8 @@ export function createPlayerScreenMethods52() {
     applyStartupRememberedSubtitleOption(option) {
       if (!option?.entry) return false;
       const selectedOption = this.collectSubtitleOptionItems().find((entry) => entry.selected);
-      if (selectedOption?.id !== option.id || selectedOption?.sourceType !== option.sourceType) {
+      const needsActivation = this.needsAvPlayStartupSubtitleActivation(option);
+      if (selectedOption?.id !== option.id || selectedOption?.sourceType !== option.sourceType || needsActivation) {
         this.startupSubtitlePreferenceApplying = true;
         this.startupSubtitleRestoring = true;
         try {
@@ -222,7 +293,11 @@ export function createPlayerScreenMethods52() {
         }
       }
       const appliedOption = this.collectSubtitleOptionItems().find((entry) => entry.selected);
-      return appliedOption?.id === option.id && appliedOption?.sourceType === option.sourceType;
+      return (
+        appliedOption?.id === option.id &&
+        appliedOption?.sourceType === option.sourceType &&
+        !this.needsAvPlayStartupSubtitleActivation(option)
+      );
     },
     matchesStartupSubtitleTarget(entry, target) {
       if (!entry || !target) {
@@ -284,6 +359,127 @@ export function createPlayerScreenMethods52() {
         return false;
       }
 
+      const selectedOption = this.collectSubtitleOptionItems().find(
+        (entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
+      );
+      const preferredOption = preferenceMode === "off" ? null : this.findStartupPreferredSubtitleOption(preferredTargets, preferenceMode);
+      const builtInSubtitleDiscoveryPending = Boolean(
+        this.embeddedSubtitleLoading ||
+        this.manifestLoading ||
+        (this.trackDiscoveryInProgress && (this.canDiscoverEmbeddedSubtitleTracks() || this.isCurrentSourceAdaptiveManifest())) ||
+        this.isWebOsEngineFsEmbeddedTrackDiscoveryPending()
+      );
+      const isTizenAvPlayEmbeddedMetadataPending = Boolean(
+        Environment.isTizen() &&
+        typeof PlayerController.isUsingAvPlay === "function" &&
+        PlayerController.isUsingAvPlay() &&
+        this.embeddedSubtitleLoading &&
+        !(Array.isArray(this.embeddedSubtitleTracks) && this.embeddedSubtitleTracks.length > 0)
+      );
+      const isAvPlayOptionWaitingForEmbeddedMetadata = (option) =>
+        Boolean(
+          isTizenAvPlayEmbeddedMetadataPending &&
+          option?.entry &&
+          Object.prototype.hasOwnProperty.call(option.entry, "avplaySubtitleTrackIndex")
+        );
+      const rememberedSubtitle = this.rememberedSubtitleTrackPreference;
+      const rememberedType = String(rememberedSubtitle?.type || "")
+        .trim()
+        .toUpperCase();
+      if (rememberedType === "DISABLED") {
+        if (
+          this.selectedSubtitleTrackIndex >= 0 ||
+          this.selectedEmbeddedSubtitleTrackIndex >= 0 ||
+          this.selectedAddonSubtitleId ||
+          this.selectedManifestSubtitleTrackId ||
+          !builtInSubtitleDiscoveryPending
+        ) {
+          const offEntry = this.getSubtitleEntries("builtIn").find((entry) => entry.id === "subtitle-off") || { trackIndex: -1 };
+          this.startupSubtitlePreferenceApplying = true;
+          try {
+            this.applySubtitleEntry(offEntry);
+          } finally {
+            this.startupSubtitlePreferenceApplying = false;
+          }
+          this.startupSubtitlePreferenceApplied = true;
+          return true;
+        }
+        return false;
+      }
+
+      if (rememberedType === "ADDON") {
+        const exactRememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle, {
+          languageFallback: false
+        });
+        if (exactRememberedAddonOption) {
+          const applied = this.applyStartupRememberedSubtitleOption(exactRememberedAddonOption);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+
+        const addonDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
+        if (addonDiscoveryPending) {
+          const provisionalOption =
+            this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true })?.option || preferredOption;
+          if (
+            provisionalOption &&
+            !isAvPlayOptionWaitingForEmbeddedMetadata(provisionalOption) &&
+            (!provisionalOption.selected || this.needsAvPlayStartupSubtitleActivation(provisionalOption))
+          ) {
+            this.applyStartupRememberedSubtitleOption(provisionalOption);
+          }
+          this.startupSubtitlePreferenceApplied = false;
+          return false;
+        }
+
+        const rememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
+        if (rememberedAddonOption) {
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonOption);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+
+        const rememberedInternalFallback = this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true });
+        if (rememberedInternalFallback?.option) {
+          if (isAvPlayOptionWaitingForEmbeddedMetadata(rememberedInternalFallback.option)) {
+            return false;
+          }
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedInternalFallback.option);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        if (builtInSubtitleDiscoveryPending) {
+          return false;
+        }
+      }
+
+      if (rememberedType === "INTERNAL") {
+        const rememberedInternalMatch = this.findRememberedInternalSubtitleOption(rememberedSubtitle);
+        if (rememberedInternalMatch) {
+          if (
+            (builtInSubtitleDiscoveryPending && !rememberedInternalMatch.strict) ||
+            isAvPlayOptionWaitingForEmbeddedMetadata(rememberedInternalMatch.option)
+          ) {
+            return false;
+          }
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedInternalMatch.option);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        if (builtInSubtitleDiscoveryPending) {
+          return false;
+        }
+        const rememberedAddonFallback = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
+        if (rememberedAddonFallback) {
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonFallback);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        if (this.isSubtitlePreferenceDiscoveryPending()) {
+          return false;
+        }
+      }
+
       if (preferenceMode === "off") {
         if (
           this.selectedSubtitleTrackIndex >= 0 ||
@@ -308,92 +504,16 @@ export function createPlayerScreenMethods52() {
         return false;
       }
 
-      const selectedOption = this.collectSubtitleOptionItems().find(
-        (entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
-      );
-      const preferredOption = this.findStartupPreferredSubtitleOption(preferredTargets, preferenceMode);
-      const builtInSubtitleDiscoveryPending = Boolean(
-        this.embeddedSubtitleLoading ||
-        this.manifestLoading ||
-        (this.trackDiscoveryInProgress && (this.canDiscoverEmbeddedSubtitleTracks() || this.isCurrentSourceAdaptiveManifest())) ||
-        this.isWebOsEngineFsEmbeddedTrackDiscoveryPending()
-      );
-      const rememberedSubtitle = this.rememberedSubtitleTrackPreference;
-      const rememberedType = String(rememberedSubtitle?.type || "")
-        .trim()
-        .toUpperCase();
-      if (rememberedType === "DISABLED") {
-        const offEntry = this.getSubtitleEntries("builtIn").find((entry) => entry.id === "subtitle-off") || { trackIndex: -1 };
-        this.startupSubtitlePreferenceApplying = true;
-        try {
-          this.applySubtitleEntry(offEntry);
-        } finally {
-          this.startupSubtitlePreferenceApplying = false;
-        }
-        this.startupSubtitlePreferenceApplied = true;
-        return true;
-      }
-
-      if (rememberedType === "ADDON") {
-        const exactRememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle, {
-          languageFallback: false
-        });
-        if (exactRememberedAddonOption) {
-          const applied = this.applyStartupRememberedSubtitleOption(exactRememberedAddonOption);
-          this.startupSubtitlePreferenceApplied = applied;
-          return applied;
-        }
-
-        const addonDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
-        if (addonDiscoveryPending) {
-          const provisionalOption =
-            this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true })?.option || preferredOption;
-          if (provisionalOption && !provisionalOption.selected) {
-            this.applyStartupRememberedSubtitleOption(provisionalOption);
-          }
-          this.startupSubtitlePreferenceApplied = false;
-          return false;
-        }
-
-        const rememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
-        if (rememberedAddonOption) {
-          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonOption);
-          this.startupSubtitlePreferenceApplied = applied;
-          return applied;
-        }
-      }
-
-      if (rememberedType === "INTERNAL") {
-        const rememberedInternalMatch = this.findRememberedInternalSubtitleOption(rememberedSubtitle);
-        if (rememberedInternalMatch) {
-          if (builtInSubtitleDiscoveryPending && !rememberedInternalMatch.strict) {
-            return false;
-          }
-          const applied = this.applyStartupRememberedSubtitleOption(rememberedInternalMatch.option);
-          this.startupSubtitlePreferenceApplied = applied;
-          return applied;
-        }
-        if (builtInSubtitleDiscoveryPending) {
-          return false;
-        }
-        const rememberedAddonFallback = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
-        if (rememberedAddonFallback) {
-          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonFallback);
-          this.startupSubtitlePreferenceApplied = applied;
-          return applied;
-        }
-        if (this.isSubtitlePreferenceDiscoveryPending()) {
-          return false;
-        }
-      }
-
       // Android only reaches the addon fallback after its first internal text-track
       // scan. Smart-TV discovery is asynchronous, so do not latch an addon match
       // while a preferred embedded/manifest track can still be discovered.
       if (preferredOption?.sourceType === "addon" && builtInSubtitleDiscoveryPending) {
         return false;
       }
-      if (selectedOption && preferredOption?.id === selectedOption.id) {
+      if (isAvPlayOptionWaitingForEmbeddedMetadata(preferredOption)) {
+        return false;
+      }
+      if (selectedOption && preferredOption?.id === selectedOption.id && !this.needsAvPlayStartupSubtitleActivation(preferredOption)) {
         this.startupSubtitlePreferenceApplied = true;
         return true;
       }
@@ -425,7 +545,11 @@ export function createPlayerScreenMethods52() {
       const appliedOption = this.collectSubtitleOptionItems().find(
         (entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
       );
-      const applied = Boolean(appliedOption && preferredTargets.some((target) => this.matchesStartupSubtitleTarget(appliedOption, target)));
+      const applied = Boolean(
+        appliedOption &&
+        preferredTargets.some((target) => this.matchesStartupSubtitleTarget(appliedOption, target)) &&
+        !this.needsAvPlayStartupSubtitleActivation(appliedOption)
+      );
       this.startupSubtitlePreferenceApplied = applied;
       return applied;
     },

@@ -66,7 +66,7 @@ export function createPlayerScreenMethods07() {
         season: this.params?.season ?? null,
         episode: this.params?.episode ?? null,
         title: this.params?.playerTitle || this.params?.itemTitle || null,
-        year: this.params?.playerReleaseYear || this.params?.year || null,
+        year: this.params?.playerReleaseYear || this.params?.releaseYear || this.params?.year || null,
         videoHash:
           behaviorHints.videoHash ||
           currentStream?.videoHash ||

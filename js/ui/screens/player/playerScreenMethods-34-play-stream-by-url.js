@@ -37,8 +37,17 @@ export function createPlayerScreenMethods34() {
           }
           if (Array.isArray(rawTracks) && rawTracks.length) {
             startupTracks = this.normalizeEmbeddedAudioTracks?.(rawTracks) || [];
-            if (startupTracks.length && !this.embeddedAudioTracks?.length) {
+            const canNormalizeSubtitles = typeof this.normalizeEmbeddedSubtitleTracks === "function";
+            const startupSubtitleTracks = canNormalizeSubtitles ? this.normalizeEmbeddedSubtitleTracks(rawTracks) || [] : [];
+            const populatedAudio = Boolean(startupTracks.length && !this.embeddedAudioTracks?.length);
+            const populatedSubtitles = Boolean(startupSubtitleTracks.length && !this.embeddedSubtitleTracks?.length);
+            if (populatedAudio) {
               this.embeddedAudioTracks = startupTracks;
+            }
+            if (populatedSubtitles) {
+              this.embeddedSubtitleTracks = startupSubtitleTracks;
+            }
+            if ((populatedAudio && canNormalizeSubtitles) || populatedSubtitles) {
               const probeUrl = this.getTrackProbeUrl?.() || String(playbackUrl || "").trim();
               if (probeUrl && !this.lastEmbeddedTrackProbeUrl) {
                 this.lastEmbeddedTrackProbeUrl = probeUrl;
@@ -253,6 +262,9 @@ export function createPlayerScreenMethods34() {
         this.speedDialogVisible = false;
         if (!preserveWebOsTrackSelections) {
           this.selectedAddonSubtitleId = null;
+          this.failedStartupAddonSubtitleIds = new Set();
+          this.startupAddonSubtitleFailureCount = 0;
+          this.startupAddonSubtitleFallbackExhausted = false;
           this.selectedSubtitleTrackIndex = -1;
           this.selectedEmbeddedSubtitleTrackIndex = -1;
           this.selectedManifestSubtitleTrackId = null;
