@@ -445,14 +445,21 @@ self.onmessage = async (event) => {
 // but it is decoding natively while this has to re-encode in JavaScript. An LG
 // k8lp reports four cores, and filling all four starved the renderer that has
 // to paint the rows badly enough to stall it for seconds, so leave one free.
-export function artworkWorkerCount(cores, deviceMemory, isTvRuntime = false) {
+export function artworkWorkerCount(cores, deviceMemory, profile = null) {
   // A full-size decode is held per job while the source is re-encoded, so the
   // native client gives a 1 GB set two network threads instead of four. One
   // worker keeps two jobs in flight, which is that ceiling.
-  if (isLowMemoryDevice(deviceMemory)) {
+  //
+  // The same ceiling applies once the TV is on the constrained profile
+  // (including a modern set demoted for losing frames): its UI thread is
+  // already unable to keep up, and re-encoding posters in parallel workers
+  // competes for the same cores. Artwork stays bounded there, just on one
+  // worker instead of the full pool.
+  if (isLowMemoryDevice(deviceMemory) || profile?.isPerformanceConstrained) {
     return 1;
   }
   const value = Number(cores) || 4;
+  const isTvRuntime = typeof profile === "boolean" ? profile : Boolean(profile?.isTvRuntime);
   // On 4-core TVs leave 2 cores free for the main thread and Chromium compositor.
   if (isTvRuntime && value <= 4) {
     return Math.min(Math.max(value - 2, 1), 2);
@@ -464,7 +471,7 @@ function workerCount() {
   return artworkWorkerCount(
     globalThis.navigator?.hardwareConcurrency,
     getDeviceMemoryGb(),
-    Boolean(getTvRuntimePerformanceProfile()?.isTvRuntime)
+    getTvRuntimePerformanceProfile()
   );
 }
 
