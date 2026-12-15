@@ -961,3 +961,242 @@ test("Fix 5: startup subtitle preference runs after audio settles in retry timer
     restore();
   }
 });
+
+test("Fix 7: subtitleRepository retries transient addon failure once but skips retry on HTTP 404", async () => {
+  const { subtitleRepository } = await import("../../../data/repository/subtitleRepository.js");
+  const { SubtitleApi } = await import("../../../data/remote/api/subtitleApi.js");
+  const restore = snapshotOverrides([[SubtitleApi, ["getSubtitles"]]]);
+  try {
+    let transientCalls = 0;
+    SubtitleApi.getSubtitles = async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        const err = new Error("Service Unavailable");
+        err.status = 503;
+        throw err;
+      }
+      return { subtitles: [{ id: "pl-1", lang: "pol", url: "https://subs.example.test/pl.srt" }] };
+    };
+    const recovered = await subtitleRepository.fetchSubtitlesFromAddon(
+      {
+        baseUrl: "https://opensubtitles.example.test",
+        displayName: "OpenSubtitles",
+        idPrefixes: ["tt"]
+      },
+      "series",
+      ["tt0773262"],
+      "tt0773262:8:12",
+      { season: 8, episode: 12, retryDelayMs: 0 }
+    );
+    assert.equal(transientCalls, 2);
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0].id, "pl-1");
+
+    let notFoundCalls = 0;
+    SubtitleApi.getSubtitles = async () => {
+      notFoundCalls += 1;
+      const err = new Error("Not Found");
+      err.status = 404;
+      throw err;
+    };
+    const missing = await subtitleRepository.fetchSubtitlesFromAddon(
+      {
+        baseUrl: "https://opensubtitles.example.test",
+        displayName: "OpenSubtitles",
+        idPrefixes: ["tt"]
+      },
+      "series",
+      ["tt0773262"],
+      "tt0773262:8:12",
+      { season: 8, episode: 12, retryDelayMs: 0 }
+    );
+    assert.equal(notFoundCalls, 1);
+    assert.equal(missing.length, 0);
+  } finally {
+    restore();
+  }
+});
+
+test("Fix 8: loadSubtitles schedules bounded retry when empty and re-enables startup autoload when recovered", async () => {
+  const { subtitleRepository } = await import("../../../data/repository/subtitleRepository.js");
+  const { createPlayerScreenMethods68 } =
+    await import("./playerScreenMethods-68-load-subtitles.js");
+  const restore = snapshotOverrides([
+    [subtitleRepository, ["getSubtitles"]],
+    [PlayerSettingsStore, ["get"]]
+  ]);
+  try {
+    PlayerSettingsStore.get = () => ({
+      subtitlesEnabled: true,
+      subtitleStyle: { preferredLanguage: "pl", secondaryPreferredLanguage: "en" }
+    });
+    let repoCalls = 0;
+    subtitleRepository.getSubtitles = async () => {
+      repoCalls += 1;
+      if (repoCalls === 1) {
+        return [];
+      }
+      return [
+        {
+          id: "pl-retry",
+          lang: "pol",
+          url: "https://subs.example.test/pl-retry.srt",
+          addonName: "OpenSubtitles"
+        }
+      ];
+    };
+
+    let applyCalls = 0;
+    const screen = {
+      ...createPlayerScreenMethods07(),
+      ...createPlayerScreenMethods68(),
+      params: {
+        itemId: "tt0773262",
+        itemType: "series",
+        videoId: "tt0773262:8:12",
+        season: 8,
+        episode: 12,
+        playerTitle: "Dexter",
+        playerReleaseYear: "2006"
+      },
+      playerRouteActive: true,
+      activePlaybackUrl: "",
+      subtitleLoadToken: 0,
+      subtitleLoading: false,
+      subtitleRetryTimer: null,
+      subtitleRetryAttempt: 0,
+      subtitles: [],
+      selectedSubtitleTrackIndex: -1,
+      selectedEmbeddedSubtitleTrackIndex: -1,
+      selectedAddonSubtitleId: null,
+      selectedManifestSubtitleTrackId: null,
+      startupSubtitlePreferenceApplied: true,
+      userSubtitleTrackSelected: false,
+      subtitleDialogVisible: false,
+      getCurrentStreamCandidate: () => null,
+      collectStreamSidecarSubtitles: () => [],
+      mergeSubtitleCandidates: (sidecars, repo) => [...sidecars, ...repo],
+      getStartupPreferredSubtitleLanguageTargets: () => ["pl", "en"],
+      refreshTrackDialogs() {
+        if (!this.startupSubtitlePreferenceApplied && this.subtitles.length > 0) {
+          applyCalls += 1;
+          this.startupSubtitlePreferenceApplied = true;
+        }
+      }
+    };
+
+    await screen.loadSubtitles({ retryDelaysMs: [15] });
+    assert.equal(repoCalls, 1);
+    assert.equal(screen.subtitles.length, 0);
+    assert.ok(screen.subtitleRetryTimer, "empty loadSubtitles must schedule bounded retry timer");
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    screen.clearSubtitleRetryTimer();
+    assert.equal(repoCalls, 2);
+    assert.equal(screen.subtitles.length, 1);
+    assert.equal(applyCalls, 1, "recovered subtitles must re-run startup autoload");
+  } finally {
+    restore();
+  }
+});
+
+test("Fix 9: secondary subtitle language does not prematurely latch while primary addon subtitles are still loading", () => {
+  const restore = snapshotOverrides([
+    [Platform, ["isTizen", "isWebOS"]],
+    [Environment, ["isTizen", "isWebOS"]],
+    [PlayerSettingsStore, ["get"]],
+    [PlayerController, ["isUsingAvPlay", "getAvPlaySubtitleTracks"]]
+  ]);
+  try {
+    Platform.isTizen = () => false;
+    Platform.isWebOS = () => false;
+    Environment.isTizen = () => false;
+    Environment.isWebOS = () => false;
+    PlayerController.isUsingAvPlay = () => false;
+    PlayerController.getAvPlaySubtitleTracks = () => [];
+    PlayerSettingsStore.get = () => ({
+      subtitlesEnabled: true,
+      subtitleStyle: { preferredLanguage: "pl", secondaryPreferredLanguage: "en" }
+    });
+
+    const englishTrack = { language: "en", label: "English", mode: "disabled" };
+    const player = createRealSubtitlePlayer({
+      subtitleLoading: true,
+      subtitles: [],
+      getVideoTextTrackList: () => [englishTrack],
+      applyFallbackAddonSubtitle: async () => {}
+    });
+
+    // While Polish addon subtitles are still loading, built-in English (secondary) must NOT latch.
+    assert.equal(player.applyStartupSubtitlePreference(), false);
+    assert.equal(player.startupSubtitlePreferenceApplied, false);
+    assert.equal(player.selectedSubtitleTrackIndex, -1);
+
+    // Once Polish addon subtitles arrive, primary Polish is selected cleanly.
+    player.subtitles = [
+      {
+        id: "pl-addon-1",
+        lang: "pol",
+        url: "https://subs.example.test/pl.srt",
+        addonName: "OpenSubtitles"
+      }
+    ];
+    player.subtitleLoading = false;
+    player.invalidateTrackDialogCaches();
+    assert.equal(player.applyStartupSubtitlePreference(), true);
+    assert.equal(player.startupSubtitlePreferenceApplied, true);
+    assert.equal(player.selectedAddonSubtitleId, "pl-addon-1");
+  } finally {
+    restore();
+  }
+});
+
+test("Fix 10: subtitle dock button stays visible for VOD series/movies and opening when empty triggers reload", async () => {
+  const { createPlayerScreenMethods28 } =
+    await import("./playerScreenMethods-28-unbind-video-events.js");
+  const { createPlayerScreenMethods53 } =
+    await import("./playerScreenMethods-53-render-subtitle-style-control-in-place.js");
+  let loadCalls = 0;
+  const screen = {
+    ...createPlayerScreenMethods28(),
+    ...createPlayerScreenMethods53(),
+    params: { itemId: "tt0773262", itemType: "series", videoId: "tt0773262:8:12" },
+    subtitles: [],
+    subtitleLoading: false,
+    subtitleRetryTimer: null,
+    isLivePlayback: () => false,
+    getPlaybackControlPaused: () => false,
+    getPlayerUiState: () => ({}),
+    resolveNextEpisodeInfo: () => null,
+    hasSubtitleTracksAvailable: () => false,
+    hasAudioTracksAvailable: () => true,
+    cancelSeekPreview() {},
+    dismissSubtitleTimingDialog() {},
+    hideSubtitleDelayOverlay() {},
+    syncTrackState() {},
+    beginSubtitleDialogSession() {},
+    getSubtitleLanguageRailItems: () => [{ key: "off" }],
+    getSelectedSubtitleLanguageKey: () => "off",
+    syncSubtitleOptionIndexForFocusedLanguage() {},
+    setControlsVisible() {},
+    renderSubtitleDialog() {},
+    renderAudioDialog() {},
+    renderSpeedDialog() {},
+    renderSourcesPanel() {},
+    updateModalBackdrop() {},
+    loadSubtitles() {
+      loadCalls += 1;
+    }
+  };
+
+  assert.ok(
+    screen.getControlDefinitions().some((c) => c.action === "subtitleDialog"),
+    "VOD series must keep subtitle button visible in bottom dock"
+  );
+  screen.openSubtitleDialog();
+  assert.equal(
+    loadCalls,
+    1,
+    "opening subtitle dialog with empty list must trigger subtitle reload"
+  );
+});

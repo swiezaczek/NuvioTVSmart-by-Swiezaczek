@@ -72,6 +72,9 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.pendingWebOsAddonSubtitleRestore = null;
   this.startupSubtitlePreferenceApplied = false;
   this.startupSubtitlePreferenceApplying = false;
+  this.userSubtitleTrackSelected = false;
+  this.subtitleRetryTimer = null;
+  this.subtitleRetryAttempt = 0;
   this.startupAudioPreferenceApplied = false;
   this.startupAudioPreferenceApplying = false;
   this.startupAudioFallbackApplied = false;

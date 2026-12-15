@@ -510,6 +510,18 @@ export function createPlayerScreenMethods52() {
       if (preferredOption?.sourceType === "addon" && builtInSubtitleDiscoveryPending) {
         return false;
       }
+      // Do not permanently latch a secondary language (e.g. built-in English)
+      // while primary-language addon subtitles (e.g. Polish) are still loading.
+      const primaryTarget = preferredTargets[0] || null;
+      const addonSubtitleDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
+      if (
+        primaryTarget &&
+        preferredOption &&
+        !this.matchesStartupSubtitleTarget(preferredOption, primaryTarget) &&
+        addonSubtitleDiscoveryPending
+      ) {
+        return false;
+      }
       if (isAvPlayOptionWaitingForEmbeddedMetadata(preferredOption)) {
         return false;
       }

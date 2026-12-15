@@ -14,9 +14,19 @@ export function createPlayerScreenMethods68() {
     SUBTITLE_LANGUAGE_UNKNOWN_KEY
   } = internals;
   const UNKNOWN_SUBTITLE_LANGUAGES = new Set(["", "und", "unk", "unknown", SUBTITLE_LANGUAGE_UNKNOWN_KEY]);
+  const SUBTITLE_EMPTY_RETRY_DELAYS_MS = [3000, 8000];
 
   return {
-    async loadSubtitles() {
+    clearSubtitleRetryTimer() {
+      if (this.subtitleRetryTimer) {
+        clearTimeout(this.subtitleRetryTimer);
+        this.subtitleRetryTimer = null;
+      }
+    },
+    async loadSubtitles({ retryAttempt = 0, retryDelaysMs = SUBTITLE_EMPTY_RETRY_DELAYS_MS } = {}) {
+      this.clearSubtitleRetryTimer();
+      const attempt = Math.max(0, Math.trunc(Number(retryAttempt || 0) || 0));
+      this.subtitleRetryAttempt = attempt;
       const requestToken = (this.subtitleLoadToken || 0) + 1;
       this.subtitleLoadToken = requestToken;
       this.subtitleLoading = true;
@@ -25,29 +35,33 @@ export function createPlayerScreenMethods68() {
       let subtitleLookup = this.buildSubtitleLookupContext();
       const playbackUrl = String(this.activePlaybackUrl || "").trim();
       const currentCandidate = typeof this.getCurrentStreamCandidate === "function" ? this.getCurrentStreamCandidate() : null;
-      // Android TV computes the OpenSubtitles hash only when the stream did not carry one,
-      // and sends it with the same subtitle request.
-      if (
-        subtitleLookup.id &&
-        subtitleLookup.type &&
-        !subtitleLookup.videoHash &&
-        playbackUrl &&
-        !this.isCurrentSourceLikelyHls?.(playbackUrl, currentCandidate) &&
-        !this.isCurrentSourceLikelyDash?.(playbackUrl, currentCandidate)
-      ) {
-        const computed = await computeOpenSubtitlesHash(
-          playbackUrl,
-          typeof this.getCurrentStreamRequestHeaders === "function" ? this.getCurrentStreamRequestHeaders(currentCandidate) : {}
-        );
-        if (requestToken === this.subtitleLoadToken && computed) {
-          this.subtitleLookupHash = { url: playbackUrl, ...computed };
-          subtitleLookup = this.buildSubtitleLookupContext();
-        }
-      }
-      if (requestToken !== this.subtitleLoadToken) {
-        return;
-      }
       try {
+        // Android TV computes the OpenSubtitles hash only when the stream did not carry one,
+        // and sends it with the same subtitle request.
+        if (
+          subtitleLookup.id &&
+          subtitleLookup.type &&
+          !subtitleLookup.videoHash &&
+          playbackUrl &&
+          !this.isCurrentSourceLikelyHls?.(playbackUrl, currentCandidate) &&
+          !this.isCurrentSourceLikelyDash?.(playbackUrl, currentCandidate)
+        ) {
+          try {
+            const computed = await computeOpenSubtitlesHash(
+              playbackUrl,
+              typeof this.getCurrentStreamRequestHeaders === "function" ? this.getCurrentStreamRequestHeaders(currentCandidate) : {}
+            );
+            if (requestToken === this.subtitleLoadToken && computed && typeof computed === "object" && !Array.isArray(computed)) {
+              this.subtitleLookupHash = { url: playbackUrl, ...computed };
+              subtitleLookup = this.buildSubtitleLookupContext();
+            }
+          } catch (_) {
+            // Hash probe is best-effort; continue loading subtitles by ID/filename.
+          }
+        }
+        if (requestToken !== this.subtitleLoadToken) {
+          return;
+        }
         this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, []);
         this.refreshTrackDialogs();
 
@@ -99,6 +113,14 @@ export function createPlayerScreenMethods68() {
         }
 
         this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, repositorySubtitles);
+        const hasNoActiveSubtitle =
+          Number(this.selectedSubtitleTrackIndex ?? -1) < 0 &&
+          Number(this.selectedEmbeddedSubtitleTrackIndex ?? -1) < 0 &&
+          !this.selectedAddonSubtitleId &&
+          !this.selectedManifestSubtitleTrackId;
+        if (attempt > 0 && this.subtitles.length > 0 && hasNoActiveSubtitle && !this.userSubtitleTrackSelected) {
+          this.startupSubtitlePreferenceApplied = false;
+        }
         if (this.subtitleDialogVisible && this.subtitleDialogTab === "builtIn") {
           const builtInBoundary = this.resolveBuiltInSubtitleBoundary(this.getTextTracks());
           if (builtInBoundary <= 0 && this.subtitles.length > 0) {
@@ -114,6 +136,22 @@ export function createPlayerScreenMethods68() {
       } finally {
         if (requestToken === this.subtitleLoadToken) {
           this.subtitleLoading = false;
+          const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : SUBTITLE_EMPTY_RETRY_DELAYS_MS;
+          const shouldScheduleEmptyRetry =
+            this.subtitles.length === 0 &&
+            Boolean(subtitleLookup.id && subtitleLookup.type) &&
+            this.playerRouteActive !== false &&
+            attempt < delays.length;
+          if (shouldScheduleEmptyRetry) {
+            const retryDelay = Math.max(0, Number(delays[attempt] || 0));
+            this.subtitleRetryTimer = setTimeout(() => {
+              this.subtitleRetryTimer = null;
+              if (this.playerRouteActive === false || requestToken !== this.subtitleLoadToken || this.subtitles.length > 0) {
+                return;
+              }
+              void this.loadSubtitles({ retryAttempt: attempt + 1, retryDelaysMs: delays });
+            }, retryDelay);
+          }
           this.refreshTrackDialogs();
           this.reapplyPendingWebOsAddonSubtitle?.();
         }

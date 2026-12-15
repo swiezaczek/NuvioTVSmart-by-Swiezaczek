@@ -96,6 +96,8 @@ export function createPlayerScreenMethods73() {
         this.failedPlaybackStreamIds?.clear?.();
         this.skipIntervalsRequestToken = Number(this.skipIntervalsRequestToken || 0) + 1;
         this.subtitleLoadToken = (this.subtitleLoadToken || 0) + 1;
+        this.clearSubtitleRetryTimer?.();
+        this.subtitleRetryAttempt = 0;
         this.subtitleSelectionToken = Number(this.subtitleSelectionToken || 0) + 1;
         this.manifestLoadToken = (this.manifestLoadToken || 0) + 1;
         this.manifestLoadAbortController?.abort?.();

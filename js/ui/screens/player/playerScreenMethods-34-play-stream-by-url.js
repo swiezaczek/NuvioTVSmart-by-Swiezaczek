@@ -266,6 +266,9 @@ export function createPlayerScreenMethods34() {
         this.speedDialogVisible = false;
         if (!preserveWebOsTrackSelections) {
           this.selectedAddonSubtitleId = null;
+          this.clearSubtitleRetryTimer?.();
+          this.subtitleRetryAttempt = 0;
+          this.userSubtitleTrackSelected = false;
           this.failedStartupAddonSubtitleIds = new Set();
           this.startupAddonSubtitleFailureCount = 0;
           this.startupAddonSubtitleFallbackExhausted = false;
