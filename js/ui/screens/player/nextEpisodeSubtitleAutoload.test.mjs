@@ -1012,6 +1012,31 @@ test("Fix 7: subtitleRepository retries transient addon failure once but skips r
     );
     assert.equal(notFoundCalls, 1);
     assert.equal(missing.length, 0);
+
+    let slowCalls = 0;
+    SubtitleApi.getSubtitles = () =>
+      new Promise(() => {
+        slowCalls += 1;
+      });
+    const startedAt = Date.now();
+    const timedOut = await subtitleRepository.fetchSubtitlesFromAddon(
+      {
+        baseUrl: "https://opensubtitles.example.test",
+        displayName: "OpenSubtitles",
+        idPrefixes: ["tt"]
+      },
+      "series",
+      ["tt0773262"],
+      "tt0773262:8:12",
+      { season: 8, episode: 12, timeoutMs: 550, retryDelayMs: 50 }
+    );
+    assert.equal(
+      slowCalls,
+      1,
+      "exhausted shared addon timeout budget must not launch a second attempt"
+    );
+    assert.equal(timedOut.length, 0);
+    assert.ok(Date.now() - startedAt < 1000);
   } finally {
     restore();
   }
@@ -1149,54 +1174,4 @@ test("Fix 9: secondary subtitle language does not prematurely latch while primar
   } finally {
     restore();
   }
-});
-
-test("Fix 10: subtitle dock button stays visible for VOD series/movies and opening when empty triggers reload", async () => {
-  const { createPlayerScreenMethods28 } =
-    await import("./playerScreenMethods-28-unbind-video-events.js");
-  const { createPlayerScreenMethods53 } =
-    await import("./playerScreenMethods-53-render-subtitle-style-control-in-place.js");
-  let loadCalls = 0;
-  const screen = {
-    ...createPlayerScreenMethods28(),
-    ...createPlayerScreenMethods53(),
-    params: { itemId: "tt0773262", itemType: "series", videoId: "tt0773262:8:12" },
-    subtitles: [],
-    subtitleLoading: false,
-    subtitleRetryTimer: null,
-    isLivePlayback: () => false,
-    getPlaybackControlPaused: () => false,
-    getPlayerUiState: () => ({}),
-    resolveNextEpisodeInfo: () => null,
-    hasSubtitleTracksAvailable: () => false,
-    hasAudioTracksAvailable: () => true,
-    cancelSeekPreview() {},
-    dismissSubtitleTimingDialog() {},
-    hideSubtitleDelayOverlay() {},
-    syncTrackState() {},
-    beginSubtitleDialogSession() {},
-    getSubtitleLanguageRailItems: () => [{ key: "off" }],
-    getSelectedSubtitleLanguageKey: () => "off",
-    syncSubtitleOptionIndexForFocusedLanguage() {},
-    setControlsVisible() {},
-    renderSubtitleDialog() {},
-    renderAudioDialog() {},
-    renderSpeedDialog() {},
-    renderSourcesPanel() {},
-    updateModalBackdrop() {},
-    loadSubtitles() {
-      loadCalls += 1;
-    }
-  };
-
-  assert.ok(
-    screen.getControlDefinitions().some((c) => c.action === "subtitleDialog"),
-    "VOD series must keep subtitle button visible in bottom dock"
-  );
-  screen.openSubtitleDialog();
-  assert.equal(
-    loadCalls,
-    1,
-    "opening subtitle dialog with empty list must trigger subtitle reload"
-  );
 });

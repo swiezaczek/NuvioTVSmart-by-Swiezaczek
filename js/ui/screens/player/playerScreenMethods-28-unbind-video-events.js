@@ -55,19 +55,7 @@ export function createPlayerScreenMethods28() {
         });
       }
 
-      const isVodWithSubtitleLookup = Boolean(
-        this.isLivePlayback?.() !== true &&
-        this.params?.itemId &&
-        ["movie", "series", "tv"].includes(
-          String(this.params?.itemType || "")
-            .trim()
-            .toLowerCase()
-        )
-      );
-      if (
-        this.hasSubtitleTracksAvailable() ||
-        (this.isLivePlayback?.() !== true && (Boolean(this.subtitleLoading) || Boolean(this.subtitleRetryTimer) || isVodWithSubtitleLookup))
-      )
+      if (this.hasSubtitleTracksAvailable())
         base.push({
           action: "subtitleDialog",
           icon: "assets/icons/ic_player_subtitles.svg",

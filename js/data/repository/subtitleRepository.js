@@ -174,13 +174,26 @@ class SubtitleRepository {
       Number.isFinite(Number(options?.maxAttempts)) && Number(options.maxAttempts) >= 1
         ? Math.trunc(Number(options.maxAttempts))
         : MAX_SUBTITLE_ADDON_ATTEMPTS;
+    const timeoutBudgetMs =
+      Number.isFinite(Number(options?.timeoutMs)) && Number(options.timeoutMs) > 0
+        ? Number(options.timeoutMs)
+        : PER_ADDON_TIMEOUT_MS;
+    const deadlineMs = Date.now() + timeoutBudgetMs;
 
     const merged = [];
     const seen = new Set();
     for (const actualId of candidateIds) {
+      if (Date.now() >= deadlineMs) {
+        break;
+      }
       const url = this.buildSubtitlesUrl(addon.baseUrl, type, actualId, options);
       let result = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          result = { status: "timeout", message: "Request timed out" };
+          break;
+        }
         result = await this.withTimeout(
           (async () => {
             try {
@@ -194,13 +207,17 @@ class SubtitleRepository {
               };
             }
           })(),
-          PER_ADDON_TIMEOUT_MS
+          remainingMs
         );
         if (
           result?.status === "success" ||
           attempt >= maxAttempts ||
           !isRetryableSubtitleResult(result)
         ) {
+          break;
+        }
+        const remainingAfterAttempt = deadlineMs - Date.now();
+        if (remainingAfterAttempt <= retryDelayMs + 500) {
           break;
         }
         if (retryDelayMs > 0) {
