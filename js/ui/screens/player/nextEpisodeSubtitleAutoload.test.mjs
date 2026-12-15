@@ -1175,3 +1175,159 @@ test("Fix 9: secondary subtitle language does not prematurely latch while primar
     restore();
   }
 });
+
+test("Fix 10: remembered ADDON Polish preference does not provisionally enable built-in English while loading", async () => {
+  const restore = snapshotOverrides([[PlayerSettingsStore, ["get"]]]);
+  try {
+    PlayerSettingsStore.get = () => ({
+      subtitlesEnabled: true,
+      subtitleStyle: { preferredLanguage: "pl", secondaryPreferredLanguage: "en" }
+    });
+
+    const englishTrack = { language: "en", label: "English", mode: "disabled" };
+    const player = createRealSubtitlePlayer({
+      subtitleLoading: true,
+      subtitles: [],
+      rememberedSubtitleTrackPreference: {
+        type: "ADDON",
+        language: "pl",
+        addonId: "ep-11-pl",
+        addonUrl: "https://subs.example.test/ep11.pl.srt",
+        addonName: "OpenSubtitles"
+      },
+      getVideoTextTrackList: () => [englishTrack],
+      applyFallbackAddonSubtitle: async () => {}
+    });
+
+    assert.equal(player.applyStartupSubtitlePreference(), false);
+    assert.equal(player.startupSubtitlePreferenceApplied, false);
+    assert.equal(
+      player.selectedSubtitleTrackIndex,
+      -1,
+      "built-in English must NOT be activated as provisional fallback when waiting for remembered Polish addon"
+    );
+
+    player.subtitles = [
+      {
+        id: "ep-12-pl",
+        lang: "pol",
+        url: "https://subs.example.test/ep12.pl.srt",
+        addonName: "OpenSubtitles"
+      }
+    ];
+    player.subtitleLoading = false;
+    player.invalidateTrackDialogCaches();
+    assert.equal(player.applyStartupSubtitlePreference(), true);
+    assert.equal(player.startupSubtitlePreferenceApplied, true);
+    assert.equal(player.selectedAddonSubtitleId, "ep-12-pl");
+  } finally {
+    restore();
+  }
+});
+
+test("Fix 11: pending subtitleRetryTimer blocks secondary English latch and late Polish addon upgrades auto-selected English", async () => {
+  const { subtitleRepository } = await import("../../../data/repository/subtitleRepository.js");
+  const { createPlayerScreenMethods68 } =
+    await import("./playerScreenMethods-68-load-subtitles.js");
+  const restore = snapshotOverrides([
+    [subtitleRepository, ["getSubtitles"]],
+    [PlayerSettingsStore, ["get"]]
+  ]);
+  try {
+    PlayerSettingsStore.get = () => ({
+      subtitlesEnabled: true,
+      subtitleStyle: { preferredLanguage: "pl", secondaryPreferredLanguage: "en" }
+    });
+
+    const englishTrack = { language: "en", label: "English", mode: "disabled" };
+    const basePlayer = createRealSubtitlePlayer({
+      subtitleLoading: false,
+      subtitles: [],
+      getVideoTextTrackList: () => [englishTrack],
+      applyFallbackAddonSubtitle: async () => {}
+    });
+    const player = {
+      ...basePlayer,
+      ...createPlayerScreenMethods68(),
+      params: { itemId: "tt0773262", itemType: "series", videoId: "tt0773262:8:12" },
+      playerRouteActive: true,
+      activePlaybackUrl: "",
+      subtitleLoadToken: 0,
+      subtitleRetryTimer: null,
+      subtitleRetryAttempt: 0,
+      userSubtitleTrackSelected: false,
+      collectStreamSidecarSubtitles: () => [],
+      buildSubtitleLookupContext: () => ({
+        type: "series",
+        id: "tt0773262",
+        videoId: "tt0773262:8:12",
+        season: 8,
+        episode: 12
+      }),
+      mergeSubtitleCandidates: (sidecars, repo) => [...sidecars, ...repo],
+      refreshTrackDialogs() {
+        this.invalidateTrackDialogCaches();
+        this.applyStartupSubtitlePreference();
+      }
+    };
+
+    // Part A: attempt 0 returns empty and schedules retry timer -> English must NOT latch while retry is pending.
+    let calls = 0;
+    subtitleRepository.getSubtitles = async () => {
+      calls += 1;
+      if (calls === 1) return [];
+      return [
+        {
+          id: "pl-recovered",
+          lang: "pol",
+          url: "https://subs.example.test/recovered.pl.srt",
+          addonName: "OpenSubtitles"
+        }
+      ];
+    };
+    await player.loadSubtitles({ retryAttempt: 0, retryDelaysMs: [30] });
+    assert.ok(player.subtitleRetryTimer, "empty attempt 0 must arm subtitleRetryTimer");
+    assert.equal(player.startupSubtitlePreferenceApplied, false);
+    assert.equal(
+      player.selectedSubtitleTrackIndex,
+      -1,
+      "English must NOT latch while retry timer is armed"
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    assert.equal(calls, 2);
+    assert.equal(player.startupSubtitlePreferenceApplied, true);
+    assert.equal(player.selectedAddonSubtitleId, "pl-recovered");
+
+    // Part B: even if secondary English somehow got auto-selected (not user-picked), arriving Polish upgrades it.
+    player.clearSubtitleRetryTimer();
+    player.subtitles = [];
+    player.selectedAddonSubtitleId = null;
+    player.selectedSubtitleTrackIndex = 0;
+    englishTrack.mode = "showing";
+    player.startupSubtitlePreferenceApplied = true;
+    player.userSubtitleTrackSelected = false;
+    player.invalidateTrackDialogCaches();
+
+    await player.loadSubtitles({ retryAttempt: 0, retryDelaysMs: [30] });
+    assert.equal(
+      player.selectedAddonSubtitleId,
+      "pl-recovered",
+      "late Polish addon subtitles must upgrade an auto-selected secondary English track"
+    );
+
+    // Part C: if user explicitly picked English manually, arriving Polish must NOT override it.
+    player.selectedAddonSubtitleId = null;
+    player.selectedSubtitleTrackIndex = 0;
+    englishTrack.mode = "showing";
+    player.startupSubtitlePreferenceApplied = true;
+    player.userSubtitleTrackSelected = true;
+    player.invalidateTrackDialogCaches();
+
+    await player.loadSubtitles({ retryAttempt: 0, retryDelaysMs: [30] });
+    assert.equal(player.selectedAddonSubtitleId, null);
+    assert.equal(player.selectedSubtitleTrackIndex, 0);
+  } finally {
+    restore();
+  }
+});

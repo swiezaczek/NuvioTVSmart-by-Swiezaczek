@@ -417,10 +417,20 @@ export function createPlayerScreenMethods52() {
           return applied;
         }
 
-        const addonDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
+        const addonDiscoveryPending = Boolean(
+          this.subtitleLoading || this.subtitleRetryTimer || (!this.subtitles?.length && this.trackDiscoveryInProgress)
+        );
         if (addonDiscoveryPending) {
-          const provisionalOption =
-            this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true })?.option || preferredOption;
+          const primaryTarget = preferredTargets[0] || null;
+          const sameLanguageProvisional = this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true })?.option;
+          const primaryProvisional =
+            !sameLanguageProvisional &&
+            primaryTarget &&
+            preferredOption &&
+            this.matchesStartupSubtitleTarget(preferredOption, primaryTarget)
+              ? preferredOption
+              : null;
+          const provisionalOption = sameLanguageProvisional || primaryProvisional;
           if (
             provisionalOption &&
             !isAvPlayOptionWaitingForEmbeddedMetadata(provisionalOption) &&
@@ -513,7 +523,9 @@ export function createPlayerScreenMethods52() {
       // Do not permanently latch a secondary language (e.g. built-in English)
       // while primary-language addon subtitles (e.g. Polish) are still loading.
       const primaryTarget = preferredTargets[0] || null;
-      const addonSubtitleDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
+      const addonSubtitleDiscoveryPending = Boolean(
+        this.subtitleLoading || this.subtitleRetryTimer || (!this.subtitles?.length && this.trackDiscoveryInProgress)
+      );
       if (
         primaryTarget &&
         preferredOption &&

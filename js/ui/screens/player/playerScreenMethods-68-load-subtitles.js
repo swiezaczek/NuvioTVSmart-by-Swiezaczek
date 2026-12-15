@@ -113,13 +113,42 @@ export function createPlayerScreenMethods68() {
         }
 
         this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, repositorySubtitles);
+        this.invalidateTrackDialogCaches?.();
         const hasNoActiveSubtitle =
           Number(this.selectedSubtitleTrackIndex ?? -1) < 0 &&
           Number(this.selectedEmbeddedSubtitleTrackIndex ?? -1) < 0 &&
           !this.selectedAddonSubtitleId &&
           !this.selectedManifestSubtitleTrackId;
-        if (attempt > 0 && this.subtitles.length > 0 && hasNoActiveSubtitle && !this.userSubtitleTrackSelected) {
-          this.startupSubtitlePreferenceApplied = false;
+        if (this.subtitles.length > 0 && !this.userSubtitleTrackSelected && this.startupSubtitlePreferenceApplied) {
+          let shouldUpgradeToPrimaryAddon = hasNoActiveSubtitle;
+          if (!shouldUpgradeToPrimaryAddon && typeof this.collectSubtitleOptionItems === "function") {
+            const activeOption = this.collectSubtitleOptionItems().find((entry) => entry.selected && entry.languageKey !== "off");
+            const rememberedSubtitle = this.rememberedSubtitleTrackPreference;
+            const rememberedType = String(rememberedSubtitle?.type || "")
+              .trim()
+              .toUpperCase();
+            if (rememberedType === "ADDON" && activeOption?.sourceType !== "addon") {
+              shouldUpgradeToPrimaryAddon = Boolean(this.findRememberedAddonSubtitleOption?.(rememberedSubtitle));
+            } else {
+              const primaryTarget = this.getStartupAutoSelectSubtitleLanguageTargets?.()?.[0] || null;
+              if (
+                primaryTarget &&
+                activeOption &&
+                typeof this.matchesStartupSubtitleTarget === "function" &&
+                !this.matchesStartupSubtitleTarget(activeOption, primaryTarget)
+              ) {
+                shouldUpgradeToPrimaryAddon = this.collectSubtitleOptionItems().some(
+                  (entry) =>
+                    entry.sourceType === "addon" &&
+                    !this.isFailedStartupAddonSubtitleOption?.(entry) &&
+                    this.matchesStartupSubtitleTarget(entry, primaryTarget)
+                );
+              }
+            }
+          }
+          if (shouldUpgradeToPrimaryAddon) {
+            this.startupSubtitlePreferenceApplied = false;
+          }
         }
         if (this.subtitleDialogVisible && this.subtitleDialogTab === "builtIn") {
           const builtInBoundary = this.resolveBuiltInSubtitleBoundary(this.getTextTracks());

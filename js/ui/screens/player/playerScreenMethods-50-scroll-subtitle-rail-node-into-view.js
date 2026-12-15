@@ -251,6 +251,7 @@ export function createPlayerScreenMethods50() {
       const webOsEngineFsEmbeddedTrackDiscoveryPending = this.isWebOsEngineFsEmbeddedTrackDiscoveryPending();
       return Boolean(
         this.subtitleLoading ||
+        this.subtitleRetryTimer ||
         this.embeddedSubtitleLoading ||
         this.manifestLoading ||
         this.trackDiscoveryInProgress ||
