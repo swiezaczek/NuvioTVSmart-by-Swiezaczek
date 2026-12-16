@@ -307,6 +307,9 @@ export function createPlayerScreenMethods71() {
           return;
         }
         if (keyCode === 38 || keyCode === 40) {
+          if (this.seekPreviewSeconds != null && this.seekCommitTimer == null && this.seekPreviewCommitOnRelease) {
+            this.cancelSeekPreview({ commit: false });
+          }
           this.setControlsVisible(true, { focus: true });
           return;
         }
@@ -325,11 +328,17 @@ export function createPlayerScreenMethods71() {
         }
         if (keyCode === 38) {
           this.autoHideControlsAfterSeek = false;
+          if (this.seekPreviewSeconds != null && this.seekCommitTimer == null && this.seekPreviewCommitOnRelease) {
+            this.cancelSeekPreview({ commit: false });
+          }
           this.setControlsVisible(true, { focus: true });
           return;
         }
         if (keyCode === 40) {
           this.autoHideControlsAfterSeek = false;
+          if (this.seekPreviewSeconds != null && this.seekCommitTimer == null && this.seekPreviewCommitOnRelease) {
+            this.cancelSeekPreview({ commit: false });
+          }
           this.setControlsVisible(true, { focus: true });
           return;
         }
@@ -376,6 +385,9 @@ export function createPlayerScreenMethods71() {
         if (keyCode === 38) {
           this.stickyProgressFocus = false;
           this.autoHideControlsAfterSeek = false;
+          if (this.seekPreviewSeconds != null && this.seekCommitTimer == null && this.seekPreviewCommitOnRelease) {
+            this.cancelSeekPreview({ commit: false });
+          }
           if (this.focusSkipIntroButton()) {
             return;
           }
@@ -385,6 +397,9 @@ export function createPlayerScreenMethods71() {
         if (keyCode === 40) {
           this.stickyProgressFocus = false;
           this.autoHideControlsAfterSeek = false;
+          if (this.seekPreviewSeconds != null && this.seekCommitTimer == null && this.seekPreviewCommitOnRelease) {
+            this.cancelSeekPreview({ commit: false });
+          }
           this.controlFocusZone = "buttons";
           this.syncControlFocusDom();
           return;
