@@ -152,6 +152,7 @@ test("parseTizenPackage and parseWebosPackage validate fork release assets and c
     assets: [
       {
         name: "NuvioTV-Tizen-1.5.4-samsung-vetro.3.wgt",
+        size: 1234,
         browser_download_url:
           "https://github.com/swiezaczek/NuvioTVSmart-by-Swiezaczek/releases/download/1.5.4-samsung-vetro.3/NuvioTV-Tizen-1.5.4-samsung-vetro.3.wgt",
         digest: `sha256:${hash}`
@@ -167,7 +168,9 @@ test("parseTizenPackage and parseWebosPackage validate fork release assets and c
   const parsed = parseLatestRelease(release);
   assert.deepEqual(parsed?.tizenPackage, {
     url: release.assets[0].browser_download_url,
-    sha256: hash
+    size: 1234,
+    sha256: hash,
+    manifest: null
   });
   assert.deepEqual(parsed?.webosPackage, {
     url: release.assets[1].browser_download_url,

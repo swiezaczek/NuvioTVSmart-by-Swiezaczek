@@ -85,9 +85,39 @@ export function parseWebosPackage(release, tag) {
   return parseReleasePackageAsset(release, tag, (version) => `NuvioTV-webOS-${version}.ipk`);
 }
 
-// The release's Tizen package, only when GitHub lists a checksum for it.
+// The release's unsigned Tizen WGT: Tizen self-update reads its files with
+// HTTP Range requests and checks each one against the update.json inside it.
 export function parseTizenPackage(release, tag) {
-  return parseReleasePackageAsset(release, tag, (version) => `NuvioTV-Tizen-${version}.wgt`);
+  const rawTag = String(tag || "").trim();
+  const names = new Set([`NuvioTV-Tizen-${normalizeAppVersion(tag)}.wgt`]);
+  if (rawTag) {
+    names.add(`NuvioTV-Tizen-${rawTag}.wgt`);
+  }
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const asset = assets.find((item) => names.has(item?.name));
+  if (!asset || !/^v?\d+\.\d+\.\d+(?:-[a-z0-9-]+(?:\.\d+)+)?$/i.test(rawTag)) return null;
+  function verifiedAsset(item, limit) {
+    if (!item) return null;
+    const size = Number(item?.size);
+    const digest = /^sha256:([a-f0-9]{64})$/i.exec(item?.digest || "");
+    const url = String(item?.browser_download_url || "");
+    if (
+      !digest ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      size > limit ||
+      !isTrustedGithubAssetUrl(url)
+    )
+      return null;
+    return { url, size, sha256: digest[1].toLowerCase() };
+  }
+  const wgt = verifiedAsset(asset, 64 * 1024 * 1024);
+  if (!wgt) return null;
+  const manifest = verifiedAsset(
+    assets.find((item) => item.name === asset.name + ".json"),
+    256 * 1024
+  );
+  return { ...wgt, manifest };
 }
 
 export function parseLatestRelease(release) {

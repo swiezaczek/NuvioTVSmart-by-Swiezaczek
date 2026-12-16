@@ -19,6 +19,7 @@ import { hlsJsEngine } from "./engines/hlsJsEngine.js";
 import { dashJsEngine } from "./engines/dashJsEngine.js";
 import { resolvePlatformAvplayEngine } from "./engines/platformAvplayEngine.js";
 import { isTerminalHlsHttpStatus } from "./hlsNetworkErrorPolicy.js";
+import { normalizeHttpHeaderEntries } from "./httpHeaderValidation.js";
 import { isShortPlaceholderDuration } from "./naturalPlaybackCompletion.js";
 import { detectWebOsAudioCapabilities } from "../../platform/webos/webosAudioCapabilities.js";
 import { WebOsLunaService } from "../../platform/webos/webosLunaService.js";
@@ -88,6 +89,7 @@ export {
   dashJsEngine,
   resolvePlatformAvplayEngine,
   isTerminalHlsHttpStatus,
+  normalizeHttpHeaderEntries,
   isShortPlaceholderDuration,
   detectWebOsAudioCapabilities,
   WebOsLunaService,

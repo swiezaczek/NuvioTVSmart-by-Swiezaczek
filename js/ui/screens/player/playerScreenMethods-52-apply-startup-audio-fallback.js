@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { subtitleFontName } from "../../../core/player/subtitleFonts.js";
 import { isEditingHdrSubtitleStyle, normalizeHdrBrightness, normalizeHdrTextColor } from "../../../core/player/hdrSubtitleStyle.js";
 
 export function createPlayerScreenMethods52() {
@@ -334,7 +335,7 @@ export function createPlayerScreenMethods52() {
       return this.matchesStartupSubtitleTarget(entry, normalizedTarget);
     },
     applyStartupSubtitlePreference() {
-      if (this.startupSubtitlePreferenceApplied || this.startupSubtitlePreferenceApplying) {
+      if (this.startupSubtitlePreferenceApplying || this.userSubtitleTrackSelected) {
         return false;
       }
 
@@ -349,6 +350,38 @@ export function createPlayerScreenMethods52() {
       const preferenceMode = configuredPreferenceMode === "audio-forced" && !forcedTarget ? "language" : configuredPreferenceMode;
       const preferredTargets =
         preferenceMode === "audio-forced" ? (forcedTarget ? [forcedTarget] : preferredSubtitleTargets) : preferredSubtitleTargets;
+      if (this.startupSubtitlePreferenceApplied) {
+        // Mirror Android TV (PlayerRuntimeControllerTracks.kt / SubtitleRaceConditionUpgradeTest):
+        // once a secondary-language track was auto-selected, allow upgrading to a
+        // newly loaded primary-language addon track while keeping manual picks untouched.
+        const rememberedTypeForUpgrade = String(this.rememberedSubtitleTrackPreference?.type || "")
+          .trim()
+          .toUpperCase();
+        const primaryTargetForUpgrade = preferredTargets[0] || null;
+        if (
+          preferenceMode !== "language" ||
+          !primaryTargetForUpgrade ||
+          rememberedTypeForUpgrade === "INTERNAL" ||
+          rememberedTypeForUpgrade === "DISABLED"
+        ) {
+          return false;
+        }
+        const currentOptions = this.collectSubtitleOptionItems();
+        const activeOption = currentOptions.find((entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY);
+        const isPrimarySatisfied = Boolean(activeOption && this.matchesStartupSubtitleTarget(activeOption, primaryTargetForUpgrade));
+        const hasBetterAddonMatch =
+          !isPrimarySatisfied &&
+          currentOptions.some(
+            (entry) =>
+              entry.sourceType === "addon" &&
+              entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY &&
+              !entry.isForced &&
+              this.matchesStartupSubtitleTarget(entry, primaryTargetForUpgrade)
+          );
+        if (!hasBetterAddonMatch) {
+          return false;
+        }
+      }
       const isStillLoading = this.isSubtitlePreferenceDiscoveryPending();
 
       if (
@@ -514,14 +547,113 @@ export function createPlayerScreenMethods52() {
         return false;
       }
 
+      const selectedOption = this.collectSubtitleOptionItems().find(
+        (entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
+      );
+      const preferredOption = this.findStartupPreferredSubtitleOption(preferredTargets, preferenceMode);
+      const builtInSubtitleDiscoveryPending = Boolean(
+        this.embeddedSubtitleLoading ||
+        this.manifestLoading ||
+        (this.trackDiscoveryInProgress && (this.canDiscoverEmbeddedSubtitleTracks() || this.isCurrentSourceAdaptiveManifest())) ||
+        this.isWebOsEngineFsEmbeddedTrackDiscoveryPending()
+      );
+      const rememberedSubtitle = this.rememberedSubtitleTrackPreference;
+      const rememberedType = String(rememberedSubtitle?.type || "")
+        .trim()
+        .toUpperCase();
+      if (rememberedType === "DISABLED") {
+        const offEntry = this.getSubtitleEntries("builtIn").find((entry) => entry.id === "subtitle-off") || { trackIndex: -1 };
+        this.startupSubtitlePreferenceApplying = true;
+        try {
+          this.applySubtitleEntry(offEntry);
+        } finally {
+          this.startupSubtitlePreferenceApplying = false;
+        }
+        this.startupSubtitlePreferenceApplied = true;
+        return true;
+      }
+
+      if (rememberedType === "ADDON") {
+        const exactRememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle, {
+          languageFallback: false
+        });
+        if (exactRememberedAddonOption) {
+          const applied = this.applyStartupRememberedSubtitleOption(exactRememberedAddonOption);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+
+        const addonDiscoveryPending = Boolean(this.subtitleLoading || (!this.subtitles?.length && this.trackDiscoveryInProgress));
+        if (addonDiscoveryPending) {
+          const primaryTarget = preferredTargets[0] || null;
+          const sameLanguageProvisional = this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true })?.option;
+          const primaryProvisional =
+            !sameLanguageProvisional &&
+            primaryTarget &&
+            preferredOption &&
+            this.matchesStartupSubtitleTarget(preferredOption, primaryTarget)
+              ? preferredOption
+              : null;
+          const provisionalOption = sameLanguageProvisional || primaryProvisional;
+          if (provisionalOption && !provisionalOption.selected) {
+            this.applyStartupRememberedSubtitleOption(provisionalOption);
+          }
+          this.startupSubtitlePreferenceApplied = false;
+          return false;
+        }
+
+        const rememberedAddonOption = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
+        if (rememberedAddonOption) {
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonOption);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+      }
+
+      if (rememberedType === "INTERNAL") {
+        const rememberedInternalMatch = this.findRememberedInternalSubtitleOption(rememberedSubtitle);
+        if (rememberedInternalMatch) {
+          if (
+            (builtInSubtitleDiscoveryPending && !rememberedInternalMatch.strict) ||
+            isAvPlayOptionWaitingForEmbeddedMetadata(rememberedInternalMatch.option)
+          ) {
+            return false;
+          }
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedInternalMatch.option);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        const rememberedInternalFallback = this.findRememberedInternalSubtitleOption(rememberedSubtitle, { languageOnly: true });
+        if (rememberedInternalFallback?.option) {
+          if (isAvPlayOptionWaitingForEmbeddedMetadata(rememberedInternalFallback.option)) {
+            return false;
+          }
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedInternalFallback.option);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        if (builtInSubtitleDiscoveryPending) {
+          return false;
+        }
+        const rememberedAddonFallback = this.findRememberedAddonSubtitleOption(rememberedSubtitle);
+        if (rememberedAddonFallback) {
+          const applied = this.applyStartupRememberedSubtitleOption(rememberedAddonFallback);
+          this.startupSubtitlePreferenceApplied = applied;
+          return applied;
+        }
+        if (this.isSubtitlePreferenceDiscoveryPending()) {
+          return false;
+        }
+      }
       // Android only reaches the addon fallback after its first internal text-track
       // scan. Smart-TV discovery is asynchronous, so do not latch an addon match
       // while a preferred embedded/manifest track can still be discovered.
       if (preferredOption?.sourceType === "addon" && builtInSubtitleDiscoveryPending) {
         return false;
       }
-      // Do not permanently latch a secondary language (e.g. built-in English)
-      // while primary-language addon subtitles (e.g. Polish) are still loading.
+      // Mirror Android TV (PlayerRuntimeControllerTracks.kt AUTO_SUB defer):
+      // do not latch a secondary-language internal track while addon subtitles
+      // are still loading so a primary-language addon track can take precedence.
       const primaryTarget = preferredTargets[0] || null;
       const addonSubtitleDiscoveryPending = Boolean(
         this.subtitleLoading || this.subtitleRetryTimer || (!this.subtitles?.length && this.trackDiscoveryInProgress)
@@ -586,7 +718,7 @@ export function createPlayerScreenMethods52() {
           ? t("sub_font_serif", {}, "Serif")
           : fontId === "mono"
             ? t("sub_font_mono", {}, "Monospace")
-            : t("sub_font_default", {}, "Default");
+            : subtitleFontName(fontId) || t("sub_font_default", {}, "Default");
       const selectedEmbeddedTrack = this.webOsEmbeddedTextSubtitleTrack;
       const embeddedAssStyleManaged = Boolean(
         Environment.isWebOS() &&
