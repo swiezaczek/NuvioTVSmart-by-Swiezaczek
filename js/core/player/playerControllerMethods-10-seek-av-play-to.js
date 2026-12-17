@@ -257,7 +257,9 @@ export function createPlayerControllerMethods10() {
           this.isPlaying = false;
           this.syncPlaybackKeepAwake();
           try {
-            avplay.pause?.();
+            if (pendingPlaybackAction !== "pause") {
+              avplay.pause?.();
+            }
           } catch (_) {
             // Ignore pause failures right after a native seek.
           }

@@ -596,10 +596,12 @@ test("4b. Tizen local playback proxy patch sets Android-parity 15s upstream sock
 
   const fnStart = patched.indexOf("function handleFetchWithRedirects(");
   assert.ok(fnStart >= 0, "handleFetchWithRedirects present in patched media-http.cjs");
-  const snippet = patched.slice(fnStart, fnStart + 600);
+  const handleRedirectStart = patched.indexOf("function handleRedirect", fnStart);
+  assert.ok(handleRedirectStart > fnStart, "handleRedirect present after handleFetchWithRedirects");
+  const snippet = patched.slice(fnStart, handleRedirectStart);
   const fetchCalls = [];
   const evalCode = `
-    ${snippet.slice(0, snippet.indexOf("function handleRedirect"))}
+    ${snippet}
     return fetchWithRedirects();
   `;
   const run = new Function(
@@ -611,6 +613,8 @@ test("4b. Tizen local playback proxy patch sets Android-parity 15s upstream sock
     "httpsAgent",
     "opts",
     "cfgOpts",
+    "ensureArray",
+    "nuvioHttp2Hosts",
     `
     var redirectCount = 0;
     ${evalCode.slice(evalCode.indexOf("function fetchWithRedirects"))}
@@ -618,23 +622,33 @@ test("4b. Tizen local playback proxy patch sets Android-parity 15s upstream sock
   );
   const fakeHttpsAgent = { kind: "https-agent" };
   run(
-    { format: (d) => d.href },
-    (targetUrl, init) => fetchCalls.push({ targetUrl, init }),
+    { format: (d) => d.href, parse: (u) => ({ host: new URL(u).host }) },
+    (targetUrl, init) => {
+      fetchCalls.push({ targetUrl, init });
+      return Promise.resolve({ status: 200 });
+    },
     { protocol: "https:", href: "https://cdn.example.com/movie.mkv" },
     { method: "GET" },
     {},
     fakeHttpsAgent,
     {},
+    {},
+    () => [],
     {}
   );
   run(
-    { format: (d) => d.href },
-    (targetUrl, init) => fetchCalls.push({ targetUrl, init }),
+    { format: (d) => d.href, parse: (u) => ({ host: new URL(u).host }) },
+    (targetUrl, init) => {
+      fetchCalls.push({ targetUrl, init });
+      return Promise.resolve({ status: 200 });
+    },
     { protocol: "http:", href: "http://cdn.example.com/movie.mkv" },
     { method: "GET" },
     {},
     fakeHttpsAgent,
     {},
+    {},
+    () => [],
     {}
   );
 
