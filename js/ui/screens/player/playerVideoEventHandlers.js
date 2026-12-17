@@ -314,8 +314,6 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
       return;
     }
 
-    if (this.tryServerPlaybackFallback?.(currentSourceCandidate)) return;
-
     const midPlaybackErrorMessage = `${this.mediaErrorMessage(mediaErrorCode, playbackErrorDetail, currentSourceCandidate)}. Choose another source manually.`;
     const midPlaybackErrorOptions = {
       mediaErrorCode,
@@ -327,7 +325,6 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
     };
     const presentMidPlaybackError = () => {
       this.markPlaybackSourceFailed(this.activePlaybackUrl);
-
       this.clearPlaybackStallGuard();
       this.releaseStartupAudioGate({ resume: false });
       this.loadingVisible = false;
@@ -355,6 +352,10 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
       });
     };
 
+    // The native error handler already ended the old session; stop observing it
+    // before an expired-link refresh can wait up to 15s for fresh sources.
+    PlayerController.cancelProxyRedirectObservation?.();
+    PlayerController.cancelProxyRedirectObservation = null;
     if (
       !currentEngineFsState &&
       this.tryRefreshExpiredLinkAfterError?.(midPlaybackErrorMessage, {
@@ -364,6 +365,7 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
     ) {
       return;
     }
+    if (this.tryServerPlaybackFallback?.(currentSourceCandidate)) return;
 
     presentMidPlaybackError();
   };

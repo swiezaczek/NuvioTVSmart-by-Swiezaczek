@@ -341,6 +341,7 @@ export function createHomeScreenMethods14() {
       if (typeof window !== "undefined") {
         window.addEventListener("resize", () => {
           this.scheduleHomeTruncationUpdate();
+          this.scheduleModernRowFadeUpdate?.({ refreshMetrics: true });
         });
       }
     }

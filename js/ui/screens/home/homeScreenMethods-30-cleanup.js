@@ -145,6 +145,7 @@ export function createHomeScreenMethods30() {
       this.activeCollectionFocusGifNode = null;
       this.clearFocusedPosterFlowState();
       this.collapseFocusedPoster();
+      this.resetModernRowFade?.();
       this.clearHomeTrailerLayers();
       this.teardownGridStickyHeader();
       this.teardownModernTrackScrollPagination();

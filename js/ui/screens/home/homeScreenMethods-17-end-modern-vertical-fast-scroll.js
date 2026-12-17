@@ -134,6 +134,7 @@ export function createHomeScreenMethods17() {
           state.lastWindowSyncScrollTop = next;
           this.homeRowWindow?.syncToViewport?.();
         }
+        this.onHomeViewportVerticalScrollFrame?.(main, next);
         if (Math.abs(next - current) <= 0.1 || next <= 0 || next >= maxScrollTop) {
           this.endModernVerticalFastScroll({ land: true });
           return;
@@ -249,6 +250,7 @@ export function createHomeScreenMethods17() {
             next.container.__nuvioLastProgrammaticScrollAt = Date.now();
             next.container.__nuvioLastProgrammaticScrollTop = nextTop;
             next.container.scrollTop = nextTop;
+            this.onHomeViewportVerticalScrollFrame?.(next.container, nextTop);
             return;
           }
           this.modernCameraFollowLastVerticalContainer = next.container;

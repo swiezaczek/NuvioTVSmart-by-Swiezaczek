@@ -322,7 +322,7 @@ test("2. Tizen AVPlay mid-playback retry schedule mirrors Android Media3 loader 
     const entry = timers.runNext();
     observedDelays.push(entry.delay);
   }
-  assert.deepEqual(observedDelays, [1500, 1500, 2000, 3000, 4000, 5000, 5000, 5000]);
+  assert.deepEqual(observedDelays, [1000, 2000, 3000, 4000, 5000, 5000, 1500, 1500]);
   assert.equal(
     screen.scheduleTizenAvPlayConnectionErrorRetry(),
     false,
@@ -382,7 +382,10 @@ test("3. Mid-playback error refreshes expiring/cached link like Android before s
         PlayerController: {
           playbackEngine: "tizen-avplay",
           getLastPlaybackErrorCode: () => 2,
-          getLastHlsErrorDiagnostic: () => null
+          getLastHlsErrorDiagnostic: () => null,
+          cancelProxyRedirectObservation: () => {
+            proxyObservationCancellations += 1;
+          }
         },
         Environment: { isTizen: () => true, isWebOS: () => false },
         isExpiredStreamUrl: () => false,
@@ -396,6 +399,7 @@ test("3. Mid-playback error refreshes expiring/cached link like Android before s
   const playedCandidates = [];
   let startupErrors = 0;
   let renderedSourcesPanel = 0;
+  let proxyObservationCancellations = 0;
   const buildScreen = () => {
     const screen = {
       playerMountToken: 7,
@@ -459,6 +463,11 @@ test("3. Mid-playback error refreshes expiring/cached link like Android before s
   assert.equal(playedCandidates[0].opts.recoveryPositionSeconds, 2450);
   assert.equal(screenOk.sourcesError, null);
   assert.equal(startupErrors, 0);
+  assert.equal(
+    proxyObservationCancellations,
+    1,
+    "fatal mid-playback error must stop the old proxy redirect observation before refreshing"
+  );
 
   // Case 3b: refresh finds no fresh URL -> falls back to mid-playback sourcesError (NOT showStartupError).
   addonStreamsResult = [
@@ -478,6 +487,31 @@ test("3. Mid-playback error refreshes expiring/cached link like Android before s
   assert.equal(startupErrors, 0, "failed mid-playback refresh must NOT open startup error screen");
   assert.match(String(screenFail.sourcesError || ""), /Network error/);
   assert.equal(renderedSourcesPanel, 1);
+
+  // Case 3c: switching source while the async refresh is in flight must not hijack the new playback.
+  const playedBeforeStaleRefresh = playedCandidates.length;
+  const screenStale = buildScreen();
+  const handlersStale = createEventHandlers.call(screenStale, { error: null }, () => true);
+  const pendingStaleError = handlersStale.onError({
+    detail: {
+      playbackEngine: "tizen-avplay",
+      mediaErrorCode: 2,
+      avplayError: "PLAYER_ERROR_CONNECTION_FAILED"
+    }
+  });
+  screenStale.activePlaybackUrl = "https://cdn.example.com/other-source.mkv";
+  await pendingStaleError;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(
+    playedCandidates.length,
+    playedBeforeStaleRefresh,
+    "stale refresh must not play the old source"
+  );
+  assert.equal(
+    screenStale.sourcesError,
+    null,
+    "stale refresh failure must not touch the new source error state"
+  );
 });
 
 test("4a. AVPlay cancels proxy redirect observation on onPrepareError, post-start onerror, onstreamcompleted, and open throw", () => {
@@ -594,16 +628,26 @@ test("4b. Tizen local playback proxy patch sets Android-parity 15s upstream sock
   );
   const patched = patchPlaybackProxy(mediaHttpSource);
 
-  const fnStart = patched.indexOf("function handleFetchWithRedirects(");
-  assert.ok(fnStart >= 0, "handleFetchWithRedirects present in patched media-http.cjs");
-  const handleRedirectStart = patched.indexOf("function handleRedirect", fnStart);
-  assert.ok(handleRedirectStart > fnStart, "handleRedirect present after handleFetchWithRedirects");
-  const snippet = patched.slice(fnStart, handleRedirectStart);
+  const extractFunctionSource = (source, name) => {
+    const start = source.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} present in patched media-http.cjs`);
+    let depth = 0;
+    for (let index = start; index < source.length; index += 1) {
+      if (source[index] === "{") depth += 1;
+      if (source[index] === "}") {
+        depth -= 1;
+        if (depth === 0) return source.slice(start, index + 1);
+      }
+    }
+    throw new Error(`Unterminated ${name} in patched media-http.cjs`);
+  };
+  // Recent main wraps the upstream fetch in fetchHttp1 (HTTP/2 retry fallback);
+  // older branches call fetchWithRedirects directly. Both must carry the timeout.
+  const fetchFunctionName = patched.includes("function fetchHttp1(){")
+    ? "fetchHttp1"
+    : "fetchWithRedirects";
+  const fetchFunctionSource = extractFunctionSource(patched, fetchFunctionName);
   const fetchCalls = [];
-  const evalCode = `
-    ${snippet}
-    return fetchWithRedirects();
-  `;
   const run = new Function(
     "url",
     "fetch",
@@ -613,43 +657,31 @@ test("4b. Tizen local playback proxy patch sets Android-parity 15s upstream sock
     "httpsAgent",
     "opts",
     "cfgOpts",
-    "ensureArray",
-    "nuvioHttp2Hosts",
-    `
-    var redirectCount = 0;
-    ${evalCode.slice(evalCode.indexOf("function fetchWithRedirects"))}
-  `
+    "targetUrl",
+    `${fetchFunctionSource}\nreturn ${fetchFunctionName}();`
   );
   const fakeHttpsAgent = { kind: "https-agent" };
   run(
-    { format: (d) => d.href, parse: (u) => ({ host: new URL(u).host }) },
-    (targetUrl, init) => {
-      fetchCalls.push({ targetUrl, init });
-      return Promise.resolve({ status: 200 });
-    },
+    { format: (d) => d.href },
+    (targetUrl, init) => fetchCalls.push({ targetUrl, init }),
     { protocol: "https:", href: "https://cdn.example.com/movie.mkv" },
     { method: "GET" },
     {},
     fakeHttpsAgent,
     {},
     {},
-    () => [],
-    {}
+    "https://cdn.example.com/movie.mkv"
   );
   run(
-    { format: (d) => d.href, parse: (u) => ({ host: new URL(u).host }) },
-    (targetUrl, init) => {
-      fetchCalls.push({ targetUrl, init });
-      return Promise.resolve({ status: 200 });
-    },
+    { format: (d) => d.href },
+    (targetUrl, init) => fetchCalls.push({ targetUrl, init }),
     { protocol: "http:", href: "http://cdn.example.com/movie.mkv" },
     { method: "GET" },
     {},
     fakeHttpsAgent,
     {},
     {},
-    () => [],
-    {}
+    "http://cdn.example.com/movie.mkv"
   );
 
   assert.equal(fetchCalls.length, 2);
