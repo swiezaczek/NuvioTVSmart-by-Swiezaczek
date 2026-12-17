@@ -92,7 +92,6 @@ export function createMetaDetailsScreenMethods24() {
         }
         return false;
       };
-      const synopsis = this.container.querySelector(".series-detail-description.focusable");
       const focusSeriesSectionAboveInsights = (index = 0) => {
         if (episodes.length) {
           return this.focusEpisodeByIndex(this.getRememberedEpisodeIndex(episodes), {
