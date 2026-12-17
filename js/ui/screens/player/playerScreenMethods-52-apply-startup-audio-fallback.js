@@ -547,20 +547,6 @@ export function createPlayerScreenMethods52() {
         return false;
       }
 
-      const selectedOption = this.collectSubtitleOptionItems().find(
-        (entry) => entry.selected && entry.languageKey !== SUBTITLE_LANGUAGE_OFF_KEY
-      );
-      const preferredOption = this.findStartupPreferredSubtitleOption(preferredTargets, preferenceMode);
-      const builtInSubtitleDiscoveryPending = Boolean(
-        this.embeddedSubtitleLoading ||
-        this.manifestLoading ||
-        (this.trackDiscoveryInProgress && (this.canDiscoverEmbeddedSubtitleTracks() || this.isCurrentSourceAdaptiveManifest())) ||
-        this.isWebOsEngineFsEmbeddedTrackDiscoveryPending()
-      );
-      const rememberedSubtitle = this.rememberedSubtitleTrackPreference;
-      const rememberedType = String(rememberedSubtitle?.type || "")
-        .trim()
-        .toUpperCase();
       if (rememberedType === "DISABLED") {
         const offEntry = this.getSubtitleEntries("builtIn").find((entry) => entry.id === "subtitle-off") || { trackIndex: -1 };
         this.startupSubtitlePreferenceApplying = true;

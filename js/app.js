@@ -1171,7 +1171,7 @@ async function bootstrapApp() {
   }
   runAfterFirstHomePaint(() => {
     startLibraryStatusAutomation(savedLibraryRepository);
-    void checkForAppUpdateOnStartup();
+    void checkForAppUpdate();
     if (Platform.isWebOS()) {
       void syncWebOsDevModeRenewal(APP_VERSION);
     }
