@@ -3,6 +3,7 @@ import { LocalStore } from "../storage/localStore.js";
 import { Platform } from "../../platform/index.js";
 import { getLatestAppUpdateWithRetry } from "./appUpdateService.js";
 import { shouldShowUpdate } from "./updateBannerPolicy.js";
+import { resolveVetroUpdateInstaller } from "./vetroUpdateInstaller.js";
 import {
   activateReadyUpdate,
   applyWhenHidden,
@@ -37,7 +38,11 @@ let initialized = false;
 let currentVersion = "0.0.0";
 let isBusyFn = () => false;
 let isPlayerRouteFn = () => false;
+let resolveVetroInstallerFn = resolveVetroUpdateInstaller;
 let checkId = 0;
+let activeVetroInstaller = null;
+let activeVetroTag = null;
+let vetroProbePromise = null;
 
 const state = {
   isChecking: false,
@@ -54,7 +59,8 @@ const state = {
   autoInstallNoticeEnabled: true,
   installedUpdate: null,
   installMode: "download",
-  webosSelfUpdateSupported: false
+  webosSelfUpdateSupported: false,
+  vetroSelfUpdateSupported: false
 };
 
 function t(key, fallback, params = {}) {
@@ -82,6 +88,53 @@ function dispatchPreferenceEvent() {
   }
 }
 
+function clearVetroInstallerState() {
+  activeVetroInstaller = null;
+  activeVetroTag = null;
+  vetroProbePromise = null;
+  state.vetroSelfUpdateSupported = false;
+  state.installMode = Platform.isWebOS() ? "install" : "download";
+}
+
+function probeVetroInstaller(update, { id } = {}) {
+  if (!Platform.isTizen() || !update?.tizenPackage?.url || !update?.tizenPackage?.sha256) {
+    return Promise.resolve(null);
+  }
+  const tag = String(update.tag || "");
+  if (activeVetroInstaller && activeVetroTag === tag) {
+    return Promise.resolve(activeVetroInstaller);
+  }
+  if (vetroProbePromise && activeVetroTag === tag) {
+    return vetroProbePromise;
+  }
+  activeVetroTag = tag;
+  const probe = Promise.resolve()
+    .then(() => resolveVetroInstallerFn(update))
+    .catch(() => null)
+    .then((resolved) => {
+      if (vetroProbePromise === probe) {
+        vetroProbePromise = null;
+      }
+      if ((id !== undefined && id !== checkId) || String(state.update?.tag || "") !== tag) {
+        return null;
+      }
+      activeVetroInstaller = resolved || null;
+      state.vetroSelfUpdateSupported = Boolean(resolved);
+      state.installMode = Platform.isWebOS() || resolved ? "install" : "download";
+      if (
+        resolved &&
+        state.errorMessage ===
+          t("update_installer_required", "Use Nuvio TV Installer to update the app on your TV.")
+      ) {
+        state.errorMessage = null;
+      }
+      render();
+      return activeVetroInstaller;
+    });
+  vetroProbePromise = probe;
+  return probe;
+}
+
 function render() {
   renderUpdateBanner({
     state,
@@ -106,6 +159,13 @@ function localizedDownloadError(error) {
 
 async function performCheck({ force = false, showNoUpdateFeedback = false } = {}) {
   if (!force && !state.updateBannerEnabled) return null;
+  if (state.isDownloading) {
+    if (force) {
+      state.showBanner = true;
+      render();
+    }
+    return state.update;
+  }
   const id = ++checkId;
   state.isChecking = true;
   state.showBanner = false;
@@ -117,6 +177,7 @@ async function performCheck({ force = false, showNoUpdateFeedback = false } = {}
     const dismissedTag = LocalStore.get(DISMISSED_KEY, null);
     state.isChecking = false;
     if (update) {
+      clearVetroInstallerState();
       const ready = Platform.isWebOS() ? false : getReadyUpdate(update.tag);
       state.update = update;
       state.isUpdateAvailable = true;
@@ -134,6 +195,9 @@ async function performCheck({ force = false, showNoUpdateFeedback = false } = {}
           updateTag: update.tag
         }) || Boolean(state.installedUpdate);
       render();
+      if (Platform.isTizen()) {
+        void probeVetroInstaller(update, { id });
+      }
       if (state.autoInstallEnabled && selfUpdateSupported()) {
         const automatic = Platform.isWebOS()
           ? autoUpdateWebos(update, { isBusy: isBusyFn })
@@ -144,6 +208,7 @@ async function performCheck({ force = false, showNoUpdateFeedback = false } = {}
       }
       return update;
     }
+    clearVetroInstallerState();
     state.update = null;
     state.isUpdateAvailable = false;
     state.isDownloading = false;
@@ -159,6 +224,7 @@ async function performCheck({ force = false, showNoUpdateFeedback = false } = {}
     return null;
   } catch (error) {
     if (id !== checkId) throw error;
+    clearVetroInstallerState();
     state.isChecking = false;
     state.update = null;
     state.isUpdateAvailable = false;
@@ -179,15 +245,20 @@ async function performCheck({ force = false, showNoUpdateFeedback = false } = {}
 export function initUpdateController({
   currentVersion: version = "0.0.0",
   isBusy,
-  isPlayerRoute
+  isPlayerRoute,
+  resolveVetroInstaller = resolveVetroUpdateInstaller
 } = {}) {
   if (initialized) return;
   initialized = true;
   currentVersion = String(version || "0.0.0");
   isBusyFn = typeof isBusy === "function" ? isBusy : () => false;
   isPlayerRouteFn = typeof isPlayerRoute === "function" ? isPlayerRoute : () => false;
+  resolveVetroInstallerFn =
+    typeof resolveVetroInstaller === "function"
+      ? resolveVetroInstaller
+      : resolveVetroUpdateInstaller;
   state.webosSelfUpdateSupported = Platform.isWebOS();
-  state.installMode = Platform.isWebOS() ? "install" : "download";
+  clearVetroInstallerState();
   state.updateBannerEnabled = readFlag(BANNER_KEY, true);
   state.autoInstallEnabled = automaticInstallEnabled();
   state.autoInstallNoticeEnabled = readFlag(NOTICE_KEY, true);
@@ -246,7 +317,104 @@ export async function requestManualUpdateCheck() {
 
 export async function downloadUpdate() {
   if (state.isDownloading || !state.update || state.downloaded) return;
+  const update = state.update;
+  const updateTag = String(update.tag || "");
+  if (Platform.isWebOS()) {
+    if (!selfUpdateSupported()) {
+      state.errorMessage = t(
+        "update_installer_required",
+        "Use Nuvio TV Installer to update the app on your TV."
+      );
+      state.showBanner = true;
+      render();
+      return;
+    }
+    state.isDownloading = true;
+    state.isInstalling = false;
+    state.downloadProgress = 0;
+    state.errorMessage = null;
+    render();
+    try {
+      await installWebosUpdate(update, {
+        onProgress: (progress = {}) => {
+          state.isInstalling = Boolean(progress.installing);
+          state.downloadProgress =
+            progress.percent === null || progress.percent === undefined
+              ? null
+              : Math.max(0, Math.min(100, Number(progress.percent) || 0)) / 100;
+          render();
+        }
+      });
+      state.isDownloading = false;
+      state.isInstalling = false;
+      state.downloadProgress = null;
+      render();
+    } catch (error) {
+      state.isDownloading = false;
+      state.isInstalling = false;
+      state.downloadProgress = null;
+      state.downloaded = false;
+      state.errorMessage = localizedDownloadError(error);
+      state.showBanner = true;
+      render();
+    }
+    return;
+  }
+
+  let vetro = null;
+  const startCheckId = checkId;
+  if (Platform.isTizen()) {
+    const alreadyResolved = Boolean(activeVetroInstaller && activeVetroTag === updateTag);
+    state.isDownloading = true;
+    state.isInstalling = false;
+    state.downloadProgress = alreadyResolved ? 0 : null;
+    state.errorMessage = null;
+    render();
+    vetro = await probeVetroInstaller(update, { id: startCheckId });
+    if (startCheckId !== checkId || String(state.update?.tag || "") !== updateTag) {
+      state.isDownloading = false;
+      state.isInstalling = false;
+      state.downloadProgress = null;
+      render();
+      return;
+    }
+  }
+
+  if (vetro) {
+    state.installMode = "install";
+    state.downloadProgress = 0;
+    render();
+    try {
+      await vetro.install((progress = {}) => {
+        state.isInstalling = Boolean(progress.installing);
+        state.downloadProgress =
+          progress.percent === null || progress.percent === undefined
+            ? null
+            : Math.max(0, Math.min(100, Number(progress.percent) || 0)) / 100;
+        render();
+      });
+      state.isDownloading = false;
+      state.isInstalling = false;
+      state.downloadProgress = null;
+      state.showBanner = false;
+      render();
+    } catch (error) {
+      clearVetroInstallerState();
+      state.isDownloading = false;
+      state.isInstalling = false;
+      state.downloadProgress = null;
+      state.downloaded = false;
+      state.errorMessage = localizedDownloadError(error);
+      state.showBanner = true;
+      render();
+    }
+    return;
+  }
+
   if (!selfUpdateSupported()) {
+    state.isDownloading = false;
+    state.isInstalling = false;
+    state.downloadProgress = null;
     state.errorMessage = t(
       "update_installer_required",
       "Use Nuvio TV Installer to update the app on your TV."
@@ -261,24 +429,7 @@ export async function downloadUpdate() {
   state.errorMessage = null;
   render();
   try {
-    if (Platform.isWebOS()) {
-      await installWebosUpdate(state.update, {
-        onProgress: (progress = {}) => {
-          state.isInstalling = Boolean(progress.installing);
-          state.downloadProgress =
-            progress.percent === null || progress.percent === undefined
-              ? null
-              : Math.max(0, Math.min(100, Number(progress.percent) || 0)) / 100;
-          render();
-        }
-      });
-      state.isDownloading = false;
-      state.isInstalling = false;
-      state.downloadProgress = null;
-      render();
-      return;
-    }
-    await stageSelfUpdate(state.update, {
+    await stageSelfUpdate(update, {
       isBusy: isBusyFn,
       onProgress: (percent) => {
         const value = Math.max(0, Math.min(100, Number(percent) || 0));
@@ -289,9 +440,7 @@ export async function downloadUpdate() {
     state.isDownloading = false;
     state.isInstalling = false;
     state.downloadProgress = null;
-    state.downloaded = Boolean(
-      getReadyUpdate(state.update.tag) || isUpdateStaged(state.update.tag)
-    );
+    state.downloaded = Boolean(getReadyUpdate(update.tag) || isUpdateStaged(update.tag));
     state.errorMessage = state.downloaded
       ? null
       : t("update_error_download_failed", "Download failed");
@@ -388,4 +537,34 @@ export function setAutoInstallNoticeEnabled(enabled) {
   LocalStore.set(NOTICE_KEY, state.autoInstallNoticeEnabled);
   render();
   return state.autoInstallNoticeEnabled;
+}
+
+export function resetUpdateControllerForTests() {
+  initialized = false;
+  currentVersion = "0.0.0";
+  isBusyFn = () => false;
+  isPlayerRouteFn = () => false;
+  resolveVetroInstallerFn = resolveVetroUpdateInstaller;
+  checkId += 1;
+  activeVetroInstaller = null;
+  activeVetroTag = null;
+  vetroProbePromise = null;
+  Object.assign(state, {
+    isChecking: false,
+    update: null,
+    isUpdateAvailable: false,
+    isDownloading: false,
+    isInstalling: false,
+    downloadProgress: null,
+    downloaded: false,
+    showBanner: false,
+    errorMessage: null,
+    updateBannerEnabled: true,
+    autoInstallEnabled: false,
+    autoInstallNoticeEnabled: true,
+    installedUpdate: null,
+    installMode: "download",
+    webosSelfUpdateSupported: false,
+    vetroSelfUpdateSupported: false
+  });
 }

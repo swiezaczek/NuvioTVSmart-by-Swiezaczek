@@ -33,10 +33,23 @@ function getTvLanIp() {
   }
 }
 
+function getExplicitUpdaterUrlOverride(overrideUrl) {
+  if (overrideUrl !== null && overrideUrl !== undefined) {
+    return trimTrailingSlash(overrideUrl);
+  }
+  const envUrl = trimTrailingSlash(globalThis.__NUVIO_ENV__?.VETRO_UPDATER_URL || "");
+  if (envUrl) {
+    return envUrl;
+  }
+  try {
+    return trimTrailingSlash(globalThis.localStorage?.getItem?.("nuvio.vetroUpdaterUrl") || "");
+  } catch (_) {
+    return "";
+  }
+}
+
 export function getVetroUpdaterCandidateBaseUrls({ tvIp = getTvLanIp(), overrideUrl = null } = {}) {
-  const explicit = trimTrailingSlash(
-    overrideUrl ?? globalThis.__NUVIO_ENV__?.VETRO_UPDATER_URL ?? ""
-  );
+  const explicit = getExplicitUpdaterUrlOverride(overrideUrl);
   if (explicit) {
     if (/^(off|disabled|false|none)$/i.test(explicit)) {
       return [];
@@ -118,8 +131,10 @@ export async function resolveVetroUpdateInstaller(
         { method: "GET", headers: { Accept: "application/json" } },
         probeTimeoutMs
       );
-      if (health?.ok && health?.id === "nuvio-updater" && !health?.channelProtected) {
-        baseUrl = candidate;
+      if (health?.ok && health?.id === "nuvio-updater") {
+        if (!health?.channelProtected) {
+          baseUrl = candidate;
+        }
         break;
       }
     } catch (_) {
@@ -213,7 +228,17 @@ async function triggerVetroInstall({
       return;
     }
     if (!status?.busy && status?.lastResult && status.lastResult.ok === false) {
-      throw new Error(status?.error || "Vetro update install rolled back");
+      throw new Error(
+        status?.error || status?.lastResult?.error || "Vetro update install rolled back"
+      );
+    }
+    if (
+      !status?.busy &&
+      phase === "idle" &&
+      status?.installed?.version &&
+      status.installed.version === update.tag
+    ) {
+      return;
     }
   }
 

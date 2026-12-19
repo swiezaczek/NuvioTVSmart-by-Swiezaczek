@@ -122,3 +122,83 @@ test("resolveVetroUpdateInstaller falls back to LAN IP and reports download/inst
   ]);
   assert.ok(seenUrls.includes(`POST http://198.51.100.42:${DEFAULT_VETRO_UPDATER_PORT}/install`));
 });
+
+test("resolveVetroUpdateInstaller completes immediately when shard reports already current and surfaces lastResult.error", async () => {
+  let probeCount = 0;
+  const protectedResult = await resolveVetroUpdateInstaller(sampleUpdate, {
+    platform: tizen,
+    tvIp: "198.51.100.42",
+    fetchImpl: async () => {
+      probeCount += 1;
+      return {
+        ok: true,
+        text: async () => JSON.stringify({ ok: true, id: "nuvio-updater", channelProtected: true })
+      };
+    }
+  });
+  assert.equal(protectedResult, null);
+  assert.equal(probeCount, 1);
+
+  const installerAlreadyCurrent = await resolveVetroUpdateInstaller(sampleUpdate, {
+    platform: tizen,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/health")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({ ok: true, id: "nuvio-updater", channelProtected: false })
+        };
+      }
+      if (url.endsWith("/install")) {
+        return { ok: true, text: async () => JSON.stringify({ ok: true, accepted: true }) };
+      }
+      if (url.endsWith("/status")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              phase: "idle",
+              busy: false,
+              installed: { version: sampleUpdate.tag },
+              lastResult: null
+            })
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    pollIntervalMs: 10,
+    installTimeoutMs: 500
+  });
+  await installerAlreadyCurrent.install();
+
+  const installerFailed = await resolveVetroUpdateInstaller(sampleUpdate, {
+    platform: tizen,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/health")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({ ok: true, id: "nuvio-updater", channelProtected: false })
+        };
+      }
+      if (url.endsWith("/install")) {
+        return { ok: true, text: async () => JSON.stringify({ ok: true, accepted: true }) };
+      }
+      if (url.endsWith("/status")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              phase: "idle",
+              busy: false,
+              lastResult: { ok: false, state: "failed", error: "In-place update script aborted" }
+            })
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    pollIntervalMs: 10,
+    installTimeoutMs: 500
+  });
+  await assert.rejects(() => installerFailed.install(), /In-place update script aborted/);
+});
