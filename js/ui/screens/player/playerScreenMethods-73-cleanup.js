@@ -14,6 +14,7 @@ export function createPlayerScreenMethods73() {
     },
     cleanup() {
       this.closeStreamInfo({ restore: false });
+      this.stopPlayerStatsHud?.();
       this.stopTrackingBeforeTeardown();
       try {
         this.leavePartyPlayback();
@@ -257,6 +258,9 @@ export function createPlayerScreenMethods73() {
         this.hdrPlaybackSourceKey = "";
         this.hdrPlaybackSourceUrl = "";
         this.hdrPlaybackKey = "";
+        this.hdrPlaybackSourceSnapshot = null;
+        this.hdrPlaybackSnapshot = null;
+        this.hdrManifestVariantCache = null;
         this.hdrPlaybackFirstCheckedAt = 0;
         this.hdrPlaybackCheckedAt = 0;
         this.currentPlaybackIsHdr = undefined;

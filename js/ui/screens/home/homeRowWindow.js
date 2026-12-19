@@ -134,7 +134,8 @@ export function createHomeRowWindow({
   root,
   rootMargin = DEFAULT_ROOT_MARGIN,
   selector = HOME_ROW_WINDOW_SELECTOR,
-  scope = globalThis
+  scope = globalThis,
+  onRowsRevealed = null
 } = {}) {
   const observed = new Set();
   let observedList = [];
@@ -318,6 +319,9 @@ export function createHomeRowWindow({
       }
     });
     pendingUnparkSet.clear();
+    if (changed && typeof onRowsRevealed === "function") {
+      onRowsRevealed();
+    }
     return changed;
   };
 
@@ -348,7 +352,10 @@ export function createHomeRowWindow({
       })
       .filter(([, height]) => height > 0);
     commitParkedSections(parked);
-    entering.forEach(unpark);
+    const revealed = entering.map(unpark).some(Boolean);
+    if (revealed && typeof onRowsRevealed === "function") {
+      onRowsRevealed();
+    }
   };
 
   const scheduleDeferredFlush = () => {

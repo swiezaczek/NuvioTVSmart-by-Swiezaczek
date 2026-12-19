@@ -87,6 +87,12 @@ async function assertDistExists() {
   } catch {
     throw new Error(`Build output not found at ${distDir}. Run "npm run build" first.`);
   }
+  const chunkEntries = await readdir(path.join(distDir, "chunks")).catch(() => []);
+  if (!chunkEntries.some((name) => name.endsWith(".js"))) {
+    throw new Error(
+      `Route chunks not found in ${path.join(distDir, "chunks")}. Run "npm run build" first.`
+    );
+  }
 }
 
 function buildConfigXml({
@@ -431,6 +437,7 @@ async function stagePackage({
 
   await Promise.all([
     copyDistFolder("assets"),
+    copyDistFolder("chunks"),
     copyDistFolder("css"),
     copyDistFolder("res"),
     cp(path.join(distDir, "app.bundle.js"), path.join(stagingDir, "app.bundle.js")),
@@ -825,6 +832,7 @@ function requiredTizenServiceFiles({
           `${tizenEngineFsRuntimeDirRelativePath}/proxy-redirect-report-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-user-agent-fallback-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-http2-fallback-patch.cjs`,
+          `${tizenEngineFsRuntimeDirRelativePath}/playback-connection-reuse-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-redirect-pinning-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/tx3g-subtitle-parser.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/tx3g-subtitle-service.cjs`,
