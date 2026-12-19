@@ -98,6 +98,10 @@ function createPostPlaySurfaceVeil(host, background, rect, viewportWidth, viewpo
   return veil;
 }
 
+function postPlayUiScale() {
+  return Number(globalThis.__NUVIO_WEBOS_UI_PLANE__?.scale) || 1;
+}
+
 export function createPlayerScreenMethods29() {
   const { PlayerController, Environment, STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS, BUFFERING_SPINNER_STALL_MS, interpolatePostPlayRect } =
     internals;
@@ -214,10 +218,11 @@ export function createPlayerScreenMethods29() {
       const key = `${mode}:${usingAvPlay}:${viewportWidth}x${viewportHeight}:${document.documentElement?.dir || "ltr"}`;
       const targetRect = { ...fullRect };
       if (isMiniMode) {
+        const miniInset = Math.round(32 * postPlayUiScale());
         targetRect.width = Math.round(viewportWidth * 0.32);
         targetRect.height = Math.round(targetRect.width * (9 / 16));
-        targetRect.x = document.documentElement?.dir === "rtl" ? 32 : viewportWidth - targetRect.width - 32;
-        targetRect.y = 32;
+        targetRect.x = document.documentElement?.dir === "rtl" ? miniInset : viewportWidth - targetRect.width - miniInset;
+        targetRect.y = miniInset;
       }
 
       const nativeViewport = PlayerController.getAvPlayViewportSize?.() || { width: 1920, height: 1080 };

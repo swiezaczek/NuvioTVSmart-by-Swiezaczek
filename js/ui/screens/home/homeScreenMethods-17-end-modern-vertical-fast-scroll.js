@@ -1,6 +1,10 @@
 import * as internals from "./homeScreenContext.js";
 import { clearHomeCameraScrollActive, markHomeCameraScrollActive } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 
+function scaleUiPx(value) {
+  return Number(value) * (Number(globalThis.__NUVIO_WEBOS_UI_PLANE__?.scale) || 1);
+}
+
 export function createHomeScreenMethods17() {
   const { MODERN_HOME_CONSTANTS } = internals;
 
@@ -285,7 +289,7 @@ export function createHomeScreenMethods17() {
       const anchorRect = anchor.getBoundingClientRect();
       const inset = this.getRowFocusInset();
       const visibleTop = mainRect.top + inset;
-      const visibleBottom = mainRect.bottom - 24;
+      const visibleBottom = mainRect.bottom - scaleUiPx(24);
       const anchorTop = anchorRect.top - mainRect.top + main.scrollTop - Number(layoutAdjustment || 0);
       const anchorBottom = anchorRect.bottom - mainRect.top + main.scrollTop - Number(layoutAdjustment || 0);
 
@@ -295,7 +299,7 @@ export function createHomeScreenMethods17() {
       }
 
       if (anchorRect.bottom > visibleBottom) {
-        const targetScrollTop = anchorBottom - main.clientHeight + 24;
+        const targetScrollTop = anchorBottom - main.clientHeight + scaleUiPx(24);
         this.animateScroll(main, "y", targetScrollTop, this.getScrollDuration(150));
       }
     },
