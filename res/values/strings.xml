@@ -3622,6 +3622,17 @@
     <string name="audio_sync_sampling_off">Off</string>
     <string name="audio_sync_sampling_low">Low</string>
     <string name="audio_sync_sampling_high">High</string>
+    <string name="sub_dedup_setting_title">Subtitle deduplication</string>
+    <string name="sub_dedup_setting_description">Merge duplicate addon subtitles, rank best matches first, and keep backup mirrors.</string>
+    <string name="sub_dedup_mode_off">Off</string>
+    <string name="sub_dedup_mode_off_desc">Show the full subtitle list from all addons without merging duplicates.</string>
+    <string name="sub_dedup_mode_saver">Saver</string>
+    <string name="sub_dedup_mode_saver_desc">Zero extra downloads. Deduplicates by links and file IDs, and merges clones passively on selection.</string>
+    <string name="sub_dedup_mode_smart">Smart</string>
+    <string name="sub_dedup_mode_smart_desc">Automatically cleans duplicates from public addons in the background without spending private API key quotas.</string>
+    <string name="sub_dedup_mode_full">Full</string>
+    <string name="sub_dedup_mode_full_desc">Automatically checks and deduplicates all subtitles across all addons for the active language (best for high limits).</string>
+    <string name="sub_dedup_merged_identical">Identical to previous subtitles — merged</string>
     <string name="subtitle_sync_panel_title">Subtitle sync</string>
     <string name="subtitle_sync_force_audio">Sync to audio</string>
     <string name="subtitle_sync_force_audio_desc">Ignore the embedded subtitles and match this subtitle to the dialogue</string>

@@ -149,7 +149,7 @@ export function createPlayerScreenMethods12() {
       return video.audioTracks || video.webkitAudioTracks || video.mozAudioTracks || null;
     },
     collectStreamSidecarSubtitles(streamCandidate = this.getCurrentStreamCandidate()) {
-      const mapSubtitles = (candidate) => {
+      const mapSubtitles = (candidate, isCurrentStream) => {
         const stream = candidate?.raw || candidate || null;
         const rawSubtitles = Array.isArray(stream?.subtitles) ? stream.subtitles : [];
         return rawSubtitles
@@ -163,18 +163,21 @@ export function createPlayerScreenMethods12() {
               ...(typeof subtitle.label === "string" && subtitle.label.trim() ? { stremioLabel: subtitle.label.trim() } : {}),
               ...(headers ? { headers } : {}),
               addonName: candidate?.addonName || "Stream",
-              addonLogo: candidate?.addonLogo || null
+              addonLogo: candidate?.addonLogo || null,
+              addonOrderIndex: 0,
+              addonRankIndex: index,
+              isCurrentStreamSidecar: Boolean(isCurrentStream)
             };
           });
       };
 
-      const current = mapSubtitles(streamCandidate);
+      const current = mapSubtitles(streamCandidate, true);
       if (current.length) {
         return current;
       }
 
       return this.streamCandidates.reduce((items, candidate) => {
-        const mapped = mapSubtitles(candidate);
+        const mapped = mapSubtitles(candidate, false);
         if (mapped.length) {
           items.push(...mapped);
         }

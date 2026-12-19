@@ -223,7 +223,7 @@ export function createPlayerScreenMethods48() {
         const subtitleSource = this.getSubtitleDialogSubtitles();
         if (subtitleSource.length) {
           return subtitleSource.map((subtitle, index) => {
-            const subtitleId = subtitle.id || subtitle.url || `subtitle-${index}`;
+            const subtitleId = subtitle.dedupKey || subtitle.id || subtitle.url || `subtitle-${index}`;
             const display = formatSubtitleTrackDisplay(subtitle, index);
             return {
               id: `subtitle-addon-fallback-${subtitleId}`,

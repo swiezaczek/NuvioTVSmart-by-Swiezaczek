@@ -5,6 +5,7 @@ import { hasPreferredSubtitleLanguage } from "../../../data/local/playerSettings
 export function renderPlaybackSubtitleBody(model) {
   const {
     AudioSyncSettingsStore,
+    SubtitleDeduplicationSettingsStore,
     SUBTITLE_VERTICAL_OFFSET_DEFAULT,
     labelForOptionId,
     SUBTITLE_SIZE_OPTIONS,
@@ -31,6 +32,20 @@ export function renderPlaybackSubtitleBody(model) {
       case "LOW":
       default:
         return t("audio_sync_sampling_low", {}, "Low");
+    }
+  };
+  const subtitleDedupMode = SubtitleDeduplicationSettingsStore.getMode();
+  const subtitleDedupLabel = (mode) => {
+    switch (String(mode || "SMART_PUBLIC").toUpperCase()) {
+      case "OFF":
+        return t("sub_dedup_mode_off", {}, "Off");
+      case "SAVER":
+        return t("sub_dedup_mode_saver", {}, "Saver");
+      case "FULL_EAGER":
+        return t("sub_dedup_mode_full", {}, "Full");
+      case "SMART_PUBLIC":
+      default:
+        return t("sub_dedup_mode_smart", {}, "Smart");
     }
   };
   const hdrStyleEnabled = model.player.subtitleStyle?.hdrStyleEnabled === true;
@@ -111,6 +126,16 @@ export function renderPlaybackSubtitleBody(model) {
               title: t("sub_strip_sdh", {}, "Strip SDH subtitles"),
               subtitle: t("sub_strip_sdh_desc", {}, "Hide sound descriptions and speaker labels from text subtitles"),
               checked: Boolean(model.player.subtitleStyle?.stripSdh)
+            })}
+            ${this.renderActionRow({
+              focusKey: "playback:subtitleDeduplication",
+              title: t("sub_dedup_setting_title", {}, "Subtitle deduplication"),
+              subtitle: t(
+                "sub_dedup_setting_description",
+                {},
+                "Merge duplicate addon subtitles, rank best matches first, and keep backup mirrors."
+              ),
+              value: subtitleDedupLabel(subtitleDedupMode)
             })}
             <div class="settings-section-label">${escapeHtml(t("sub_style_label", {}, "Style"))}</div>
             ${this.renderActionRow({

@@ -265,7 +265,16 @@ export function createPlayerScreenMethods52() {
       const exact = options.find((option) => {
         const current = describe(option);
         const idMatches = targetId ? current.id === targetId : targetUrl && current.url === targetUrl;
-        return Boolean(idMatches && (!targetAddon || current.addon === targetAddon));
+        if (idMatches && (!targetAddon || current.addon === targetAddon)) {
+          return true;
+        }
+        return Boolean(
+          this.subtitleMatchesMirrorPreference?.(option?.entry?.track, {
+            targetId,
+            targetUrl,
+            targetAddon
+          })
+        );
       });
       if (exact || !languageFallback || !targetLanguage) return exact || null;
 

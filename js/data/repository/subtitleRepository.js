@@ -126,25 +126,30 @@ class SubtitleRepository {
       cacheOnly: Boolean(options?.manifestCacheOnly)
     });
 
-    const subtitleAddons = addons.filter((addon) =>
-      (addon.resources || []).some((resource) => {
-        if (
-          !this.isSubtitleResource(resource?.name) ||
-          !this.supportsType(resource, normalizedType)
-        ) {
-          return false;
-        }
-        // Same prefix rule as Android TV: the add-on owns the id it declares,
-        // so compare against the real ids (raw or resolved), never the prefix alone.
-        return idCandidates.some((candidateId) =>
-          addonRepository.resourceSupportsId(addon, resource, candidateId)
-        );
-      })
-    );
+    const subtitleAddons = addons
+      .map((addon, addonOrderIndex) => ({ addon, addonOrderIndex }))
+      .filter(({ addon }) =>
+        (addon.resources || []).some((resource) => {
+          if (
+            !this.isSubtitleResource(resource?.name) ||
+            !this.supportsType(resource, normalizedType)
+          ) {
+            return false;
+          }
+          // Same prefix rule as Android TV: the add-on owns the id it declares,
+          // so compare against the real ids (raw or resolved), never the prefix alone.
+          return idCandidates.some((candidateId) =>
+            addonRepository.resourceSupportsId(addon, resource, candidateId)
+          );
+        })
+      );
 
     const allResults = await Promise.all(
-      subtitleAddons.map((addon) =>
-        this.fetchSubtitlesFromAddon(addon, normalizedType, idCandidates, videoId, options)
+      subtitleAddons.map(({ addon, addonOrderIndex }) =>
+        this.fetchSubtitlesFromAddon(addon, normalizedType, idCandidates, videoId, {
+          ...options,
+          addonOrderIndex
+        })
       )
     );
 
@@ -228,9 +233,39 @@ class SubtitleRepository {
         continue;
       }
 
+      const addonOrderIndex = Number.isFinite(Number(options?.addonOrderIndex))
+        ? Math.max(0, Math.trunc(Number(options.addonOrderIndex)))
+        : 0;
       const subtitles = (result.data?.subtitles || [])
-        .map((subtitle) => {
+        .map((subtitle, rankIndex) => {
           const headers = subtitle.headers || subtitle.behaviorHints?.proxyHeaders?.request;
+          const rawMeta = {};
+          let hasRawMeta = false;
+          if (subtitle && typeof subtitle === "object") {
+            const keys = Object.keys(subtitle);
+            for (let k = 0; k < keys.length; k += 1) {
+              const prop = keys[k];
+              if (
+                prop === "id" ||
+                prop === "url" ||
+                prop === "lang" ||
+                prop === "label" ||
+                prop === "headers" ||
+                prop === "behaviorHints"
+              ) {
+                continue;
+              }
+              const val = subtitle[prop];
+              if (
+                val !== undefined &&
+                val !== null &&
+                (typeof val === "string" || typeof val === "number" || typeof val === "boolean")
+              ) {
+                rawMeta[prop] = val;
+                hasRawMeta = true;
+              }
+            }
+          }
           return {
             id:
               subtitle.id ||
@@ -243,6 +278,11 @@ class SubtitleRepository {
               ? { stremioLabel: subtitle.label.trim() }
               : {}),
             ...(headers ? { headers } : {}),
+            ...(hasRawMeta ? { rawMeta } : {}),
+            addonId: addon.id || "",
+            addonBaseUrl: addon.baseUrl || "",
+            addonOrderIndex,
+            addonRankIndex: rankIndex,
             addonName: addon.displayName,
             addonLogo: addon.logo
           };

@@ -3605,6 +3605,17 @@
     <string name="audio_sync_sampling_off">Wyłączone</string>
     <string name="audio_sync_sampling_low">Niskie</string>
     <string name="audio_sync_sampling_high">Wysokie</string>
+    <string name="sub_dedup_setting_title">Deduplikacja napisów</string>
+    <string name="sub_dedup_setting_description">Usuwa powtarzające się napisy z wtyczek, układa najlepsze dopasowania na górze i zachowuje zapasowe źródła.</string>
+    <string name="sub_dedup_mode_off">Wył.</string>
+    <string name="sub_dedup_mode_off_desc">Pokazuje pełną listę napisów ze wszystkich wtyczek bez scalania duplikatów.</string>
+    <string name="sub_dedup_mode_saver">Oszczędny</string>
+    <string name="sub_dedup_mode_saver_desc">Zero dodatkowych pobrań. Usuwa duplikaty po linkach i ID pliku oraz wykrywa kopie po kliknięciu.</string>
+    <string name="sub_dedup_mode_smart">Inteligentny</string>
+    <string name="sub_dedup_mode_smart_desc">Od razu w tle czyści duplikaty z publicznych wtyczek bez zużywania limitów prywatnych kluczy API.</string>
+    <string name="sub_dedup_mode_full">Pełne</string>
+    <string name="sub_dedup_mode_full_desc">Od razu w tle sprawdza i czyści wszystkie napisy ze wszystkich wtyczek dla wybranego języka (dla wysokich pakietów).</string>
+    <string name="sub_dedup_merged_identical">Identyczne z poprzednimi napisami — scalono</string>
     <string name="subtitle_sync_panel_title">Synchronizacja napisów</string>
     <string name="subtitle_sync_force_audio">Synchronizuj z dźwiękiem</string>
     <string name="subtitle_sync_force_audio_desc">Pomija napisy w wideo i dopasowuje te napisy do dialogów</string>

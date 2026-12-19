@@ -62,7 +62,10 @@ export function createPlayerScreenMethods68() {
         if (requestToken !== this.subtitleLoadToken) {
           return;
         }
-        this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, []);
+        this.subtitles = this.applySubtitleDeduplicationPhase0(
+          this.mergeSubtitleCandidates(sidecarSubtitles, []),
+          subtitleLookup
+        );
         this.refreshTrackDialogs();
 
         let repositorySubtitles = [];
@@ -112,7 +115,11 @@ export function createPlayerScreenMethods68() {
           });
         }
 
-        this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, repositorySubtitles);
+        this.subtitles = this.applySubtitleDeduplicationPhase0(
+          this.mergeSubtitleCandidates(sidecarSubtitles, repositorySubtitles),
+          subtitleLookup
+        );
+        this.subtitleDedupScannedLanguages?.clear?.();
         this.invalidateTrackDialogCaches?.();
         const hasNoActiveSubtitle =
           Number(this.selectedSubtitleTrackIndex ?? -1) < 0 &&
@@ -160,7 +167,10 @@ export function createPlayerScreenMethods68() {
         this.refreshTrackDialogs();
       } catch (error) {
         console.error("Subtitle attach failed", error);
-        this.subtitles = this.mergeSubtitleCandidates(sidecarSubtitles, []);
+        this.subtitles = this.applySubtitleDeduplicationPhase0(
+          this.mergeSubtitleCandidates(sidecarSubtitles, []),
+          subtitleLookup
+        );
         this.refreshTrackDialogs();
       } finally {
         if (requestToken === this.subtitleLoadToken) {
@@ -183,6 +193,7 @@ export function createPlayerScreenMethods68() {
           }
           this.refreshTrackDialogs();
           this.reapplyPendingWebOsAddonSubtitle?.();
+          this.scheduleInitialBackgroundSubtitleDeduplication?.();
         }
       }
     },

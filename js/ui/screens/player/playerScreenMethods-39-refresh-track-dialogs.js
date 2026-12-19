@@ -51,23 +51,35 @@ export function createPlayerScreenMethods39() {
         this.renderAudioDialog();
       }
     },
-    invalidateTrackDialogCaches() {
+    invalidateTrackDialogCaches({ preserveScrollTop = null } = {}) {
       this.trackDialogCache = createTrackDialogCache();
       this.renderedSubtitleDialogMarkup = "";
-      this.resetSubtitleOptionVirtualState();
+      this.resetSubtitleOptionVirtualState({ preserveScrollTop });
     },
-    resetSubtitleOptionVirtualState() {
+    resetSubtitleOptionVirtualState({ preserveScrollTop = null } = {}) {
       if (this.subtitleOptionVirtualMeasureTimer) {
         clearTimeout(this.subtitleOptionVirtualMeasureTimer);
         this.subtitleOptionVirtualMeasureTimer = null;
       }
-      this.subtitleOptionVirtualState = createSubtitleOptionVirtualState();
+      const nextState = createSubtitleOptionVirtualState();
+      if (Number.isFinite(Number(preserveScrollTop)) && Number(preserveScrollTop) > 0) {
+        nextState.scrollTop = Number(preserveScrollTop);
+        nextState.preserveScrollTopOnce = true;
+      }
+      this.subtitleOptionVirtualState = nextState;
     },
     getSubtitleDialogSourceSignature(subtitles = this.subtitles) {
       return (Array.isArray(subtitles) ? subtitles : [])
         .map((subtitle, index) => {
-          const id = subtitle?.id || subtitle?.url || `subtitle-${index}`;
-          return [id, subtitle?.url || "", subtitle?.lang || subtitle?.language || subtitle?.languageCode || "", subtitle?.addonName || ""]
+          const id = subtitle?.dedupKey || subtitle?.id || subtitle?.url || `subtitle-${index}`;
+          return [
+            id,
+            subtitle?.url || "",
+            subtitle?.lang || subtitle?.language || subtitle?.languageCode || "",
+            subtitle?.addonName || "",
+            String(Number(subtitle?.dedupMergedCount || 0)),
+            String(Number(subtitle?.dedupRevision || 0))
+          ]
             .map((value) => String(value ?? "").trim())
             .join("\u0001");
         })

@@ -1,5 +1,9 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { areFingerprintsSameDuplicate, extractSubtitleHost } from "../../../core/player/subtitleDeduplicator.js";
+import { subtitleDeduplicationStore } from "../../../core/player/subtitleDeduplicationScheduler.js";
+
+const MAX_AUTOSYNC_STARTUP_ALTERNATIVES = 5;
 import {
   AUTO_SYNC_DEFAULT_TOLERANCE_MS,
   AUTO_SYNC_TOLERANCE_OPTIONS_MS
@@ -564,6 +568,7 @@ export function createPlayerScreenMethods74() {
       try {
         const raw = await this.fetchSubtitleRawBody(candidate.url, {
           languageHint: candidate.lang || candidate.language || candidate.languageCode || "",
+          subtitleHeaders: candidate.headers,
           season: this.params?.season == null ? null : Number(this.params.season),
           episode: this.params?.episode == null ? null : Number(this.params.episode)
         });
@@ -1393,8 +1398,33 @@ export function createPlayerScreenMethods74() {
           references.length > 0 &&
           !isExceptionalAutoSyncMatch(winner?.match?.timeline);
         if (searchAll) {
+          const evaluatedFingerprints = [];
+          const selectedFp = subtitleDeduplicationStore.getFingerprint(subtitle.url);
+          if (selectedFp && !selectedFp.isBroken) {
+            evaluatedFingerprints.push(selectedFp);
+          }
+          let triedAlternatives = 0;
           for (const candidate of this.getAutoSyncAlternativeSubtitles(subtitle)) {
+            if (triedAlternatives >= MAX_AUTOSYNC_STARTUP_ALTERNATIVES) {
+              break;
+            }
+            const host = extractSubtitleHost(candidate.url);
+            if (host && subtitleDeduplicationStore.isHostOnCooldown(host)) {
+              continue;
+            }
+            const cachedFp = subtitleDeduplicationStore.getFingerprint(candidate.url);
+            if (
+              cachedFp &&
+              (cachedFp.isBroken || evaluatedFingerprints.some((fp) => areFingerprintsSameDuplicate(fp, cachedFp)))
+            ) {
+              continue;
+            }
+            triedAlternatives += 1;
             const loaded = await this.loadAutoSyncCandidateCues(candidate);
+            const afterFp = subtitleDeduplicationStore.getFingerprint(candidate.url);
+            if (afterFp && !afterFp.isBroken) {
+              evaluatedFingerprints.push(afterFp);
+            }
             const outcome = await evaluate(loaded.cues, candidate);
             if (!isStillRelevant()) {
               progressiveSession.cancel?.();

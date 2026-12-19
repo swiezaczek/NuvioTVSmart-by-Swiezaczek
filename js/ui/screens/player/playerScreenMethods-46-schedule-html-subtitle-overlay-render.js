@@ -168,7 +168,7 @@ export function createPlayerScreenMethods46() {
       if (!isCurrentSelection()) {
         return false;
       }
-      const subtitleId = subtitle?.id || subtitle?.url || `subtitle-${subtitleIndex}`;
+      const subtitleId = subtitle?.dedupKey || subtitle?.id || subtitle?.url || `subtitle-${subtitleIndex}`;
       const sourceUrl = String(subtitle?.url || "");
       const season = this.params?.season == null ? null : Number(this.params.season);
       const episode = this.params?.episode == null ? null : Number(this.params.episode);
@@ -179,12 +179,13 @@ export function createPlayerScreenMethods46() {
       if (Environment.isWebOS() || (Environment.isTizen() && PlayerController.isUsingAvPlay?.())) {
         let raw = null;
         try {
-          raw = await this.fetchSubtitleRawBody(sourceUrl, {
+          const fetched = await this.fetchSubtitleRawBodyWithFailover(subtitle, {
             languageHint: subtitle?.lang || subtitle?.language || subtitle?.languageCode,
             subtitleHeaders: subtitle?.headers,
             season,
             episode
           });
+          raw = fetched?.raw || null;
         } catch (assFetchError) {
           if (!isCurrentSelection()) {
             return false;

@@ -71,6 +71,8 @@ export { AnimeSkipSettingsStore } from "../../../data/local/animeSkipSettingsSto
 
 export { AudioSyncSettingsStore } from "../../../data/local/audioSyncSettingsStore.js";
 
+export { SubtitleDeduplicationSettingsStore } from "../../../data/local/subtitleDeduplicationSettingsStore.js";
+
 export {
   DEBRID_SETTINGS_DEFAULTS,
   DEBRID_SORT_PROFILES,

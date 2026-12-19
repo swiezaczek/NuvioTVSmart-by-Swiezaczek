@@ -29,7 +29,8 @@ export function createPlayerScreenMethods55() {
       // an automatic start-up pick is weighed with its same-language peers (STARTUP_SEARCH),
       // and a manual pick is only synced (SELECTED_ONLY).
       const autoSyncScope = this.startupSubtitleRestoring ? "restored" : startupSelection ? "startup" : "selected";
-      const subtitleId = subtitle.id || subtitle.url || `subtitle-${subtitleIndex}`;
+      const subtitleId = subtitle.dedupKey || subtitle.id || subtitle.url || `subtitle-${subtitleIndex}`;
+      const previousManualKey = !startupSelection ? this.lastManualAddonSubtitleKey || null : null;
       const isCurrentSelection = () => Number(selectionToken) === Number(this.subtitleSelectionToken);
       if (!isCurrentSelection()) {
         return;
@@ -39,6 +40,9 @@ export function createPlayerScreenMethods55() {
       if ((usingAvPlay && Environment.isTizen()) || Environment.isWebOS()) {
         try {
           if (await this.applyTvHtmlAddonSubtitle(subtitle, subtitleIndex, selectionToken)) {
+            if (!startupSelection && previousManualKey) {
+              this.notifyPassiveSubtitleLoaded?.(subtitle, previousManualKey);
+            }
             this.maybeRunAutomaticSubtitleSync(subtitle, {
               source: this.currentAddonSubtitleSource,
               scope: autoSyncScope
@@ -59,29 +63,38 @@ export function createPlayerScreenMethods55() {
         return;
       }
       if (usingAvPlay) {
-        let avPlaySubtitleUrl = subtitle.url;
-        try {
-          avPlaySubtitleUrl = Environment.isTizen()
-            ? (await this.resolveTizenAvPlaySubtitleUrl(subtitle.url)) || subtitle.url
-            : (await this.resolveSubtitlePlaybackUrl(subtitle.url, {
-                languageHint: subtitle?.lang || subtitle?.language || subtitle?.languageCode,
-                subtitleHeaders: subtitle?.headers
-              })) || subtitle.url;
-        } catch (_) {
-          avPlaySubtitleUrl = subtitle.url;
+        const avPlayCandidates = [subtitle, ...(Array.isArray(subtitle.mirrors) ? subtitle.mirrors : [])].filter((c) => Boolean(c?.url));
+        let appliedAny = false;
+        for (let mIdx = 0; mIdx < avPlayCandidates.length; mIdx += 1) {
+          const cand = avPlayCandidates[mIdx];
+          let avPlaySubtitleUrl = cand.url;
+          try {
+            avPlaySubtitleUrl = Environment.isTizen()
+              ? (await this.resolveTizenAvPlaySubtitleUrl(cand.url)) || cand.url
+              : (await this.resolveSubtitlePlaybackUrl(cand.url, {
+                  languageHint: cand?.lang || subtitle?.lang || subtitle?.language || subtitle?.languageCode,
+                  subtitleHeaders: cand?.headers || subtitle?.headers
+                })) || cand.url;
+          } catch (_) {
+            avPlaySubtitleUrl = cand.url;
+          }
+          if (!isCurrentSelection()) {
+            return;
+          }
+          const applied =
+            typeof PlayerController.setAvPlayExternalSubtitle === "function"
+              ? PlayerController.setAvPlayExternalSubtitle(avPlaySubtitleUrl)
+              : false;
+          const fallbackApplied =
+            !applied && avPlaySubtitleUrl !== cand.url && typeof PlayerController.setAvPlayExternalSubtitle === "function"
+              ? PlayerController.setAvPlayExternalSubtitle(cand.url)
+              : false;
+          if (applied || fallbackApplied) {
+            appliedAny = true;
+            break;
+          }
         }
-        if (!isCurrentSelection()) {
-          return;
-        }
-        const applied =
-          typeof PlayerController.setAvPlayExternalSubtitle === "function"
-            ? PlayerController.setAvPlayExternalSubtitle(avPlaySubtitleUrl)
-            : false;
-        const fallbackApplied =
-          !applied && avPlaySubtitleUrl !== subtitle.url && typeof PlayerController.setAvPlayExternalSubtitle === "function"
-            ? PlayerController.setAvPlayExternalSubtitle(subtitle.url)
-            : false;
-        if (applied || fallbackApplied) {
+        if (appliedAny) {
           this.clearHtmlSubtitleOverlay();
           this.selectedAddonSubtitleId = subtitleId;
           this.selectedSubtitleTrackIndex = -1;
@@ -145,13 +158,17 @@ export function createPlayerScreenMethods55() {
       let rawBody = null;
       let detectedAss = false;
       try {
-        const raw = await this.fetchSubtitleRawBody(subtitle.url, {
+        const fetched = await this.fetchSubtitleRawBodyWithFailover(subtitle, {
           languageHint: subtitle?.lang || subtitle?.language || subtitle?.languageCode,
           subtitleHeaders: subtitle?.headers,
           season: this.params?.season == null ? null : Number(this.params.season),
           episode: this.params?.episode == null ? null : Number(this.params.episode)
         });
+        const raw = fetched?.raw || null;
         rawBody = raw;
+        if (!startupSelection && previousManualKey && raw?.body != null) {
+          this.notifyPassiveSubtitleLoaded?.(subtitle, previousManualKey);
+        }
         detectedAss = Boolean(raw?.body != null && isAssSubtitle(raw.body, { sourceUrl: subtitle.url, contentType: raw.contentType }));
         if (detectedAss) {
           if (!isCurrentSelection()) {
@@ -293,11 +310,13 @@ export function createPlayerScreenMethods55() {
       const autoSyncedChip = autoSynced
         ? `<span class="player-subtitle-autosync-chip"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg>${escapeHtml(t("autosync_label_synced", {}, "Auto synced"))}</span>`
         : "";
+      const mergedCount = Math.max(0, Number(item?.dedupMergedCount || 0));
+      const sourceChipLabel = mergedCount > 0 ? `${item.sourceLabel || ""} +${mergedCount}`.trim() : item.sourceLabel || "";
       return `
                 <div class="player-dialog-item focusable${item.selected ? " selected" : ""}${item.disabled ? " disabled" : ""}" role="radio" aria-checked="${item.selected ? "true" : "false"}" data-subtitle-rail="options" data-subtitle-index="${index}" data-subtitle-key="${escapeAttribute(optionKey)}" aria-disabled="${item.disabled ? "true" : "false"}">
                   <div class="player-subtitle-option-copy">
                     <div class="player-subtitle-option-source-row">
-                      <span class="player-subtitle-source-chip">${escapeHtml(item.sourceLabel || "")}</span>
+                      <span class="player-subtitle-source-chip">${escapeHtml(sourceChipLabel)}</span>
                       ${autoSyncedChip}
                     </div>
                     <div class="player-subtitle-option-title-row">
@@ -318,12 +337,14 @@ export function createPlayerScreenMethods55() {
         state.keys.length === keys.length &&
         state.keys.every((key, index) => key === keys[index]);
       if (!sameKeys) {
+        const keepScrollTop = state.preserveScrollTopOnce ? Number(state.scrollTop || 0) : 0;
         state.languageKey = normalizedLanguageKey;
         state.keys = keys.slice();
         state.measuredExtents = new Map();
         state.model = null;
         state.window = null;
-        state.scrollTop = 0;
+        state.scrollTop = keepScrollTop;
+        state.preserveScrollTopOnce = false;
         state.initialized = false;
       }
       this.subtitleOptionVirtualState = state;

@@ -211,6 +211,9 @@ export function createPlayerScreenMethods53() {
       this.renderSpeedDialog();
       this.renderSourcesPanel();
       this.updateModalBackdrop();
+      if (selectedLanguageKey && selectedLanguageKey !== SUBTITLE_LANGUAGE_OFF_KEY) {
+        void this.startBackgroundSubtitleDeduplicationForLanguage?.(selectedLanguageKey);
+      }
     },
     closeSubtitleDialog() {
       this.flushPersistPlayerPresentationSettings();

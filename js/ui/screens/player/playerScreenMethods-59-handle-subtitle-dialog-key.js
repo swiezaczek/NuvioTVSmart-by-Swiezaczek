@@ -139,6 +139,7 @@ export function createPlayerScreenMethods59() {
                 this.subtitleOptionRailIndex = 0;
               }
             }
+            void this.startBackgroundSubtitleDeduplicationForLanguage?.(language.key);
           }
           this.renderSubtitleDialog();
           return true;

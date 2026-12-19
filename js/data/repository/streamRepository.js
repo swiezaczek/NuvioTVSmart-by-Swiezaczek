@@ -755,6 +755,9 @@ class StreamRepository {
               id: entry.id || null,
               url: entry.url,
               lang: entry.lang || "unknown",
+              ...(typeof entry.label === "string" && entry.label.trim()
+                ? { label: entry.label.trim() }
+                : {}),
               ...(headers ? { headers } : {})
             };
           })

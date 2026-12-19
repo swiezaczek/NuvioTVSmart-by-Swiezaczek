@@ -226,7 +226,9 @@ export function createPlayerScreenMethods54() {
           this.subtitleSelectionTimer = null;
         }
         const subtitle = entry.track || this.subtitles[entry.subtitleIndex];
-        const subtitleId = entry.subtitleId || subtitle?.id || subtitle?.url || `subtitle-${entry.subtitleIndex}`;
+        const subtitleId = entry.subtitleId || subtitle?.dedupKey || subtitle?.id || subtitle?.url || `subtitle-${entry.subtitleIndex}`;
+        const previousAddonKey = !this.startupSubtitlePreferenceApplying ? this.selectedAddonSubtitleId || null : null;
+        this.lastManualAddonSubtitleKey = previousAddonKey;
         this.selectedAddonSubtitleId = subtitleId;
         this.selectedSubtitleTrackIndex = -1;
         this.selectedEmbeddedSubtitleTrackIndex = -1;
@@ -237,7 +239,7 @@ export function createPlayerScreenMethods54() {
         this.renderControlButtons();
         this.renderSubtitleDialog();
         const liveSubtitleIndex = this.subtitles.findIndex((candidate) => {
-          const candidateId = candidate?.id || candidate?.url || "";
+          const candidateId = candidate?.dedupKey || candidate?.id || candidate?.url || "";
           return candidateId && candidateId === subtitleId;
         });
         void this.applyFallbackAddonSubtitle(liveSubtitleIndex >= 0 ? liveSubtitleIndex : entry.subtitleIndex, selectionToken, subtitle);

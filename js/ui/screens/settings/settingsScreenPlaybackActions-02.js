@@ -26,6 +26,7 @@ export function registerPlaybackActionsPart02(model) {
   const {
     PlayerSettingsStore,
     AudioSyncSettingsStore,
+    SubtitleDeduplicationSettingsStore,
     SUBTITLE_VERTICAL_OFFSET_DEFAULT,
     TorrentSettingsStore,
     TORRENT_CACHE_SIZES,
@@ -115,6 +116,61 @@ export function registerPlaybackActionsPart02(model) {
   this.actionMap.set("playback:audioSyncFallback", () => {
     const current = AudioSyncSettingsStore.get();
     AudioSyncSettingsStore.setFallbackEnabled(!current.fallbackEnabled);
+  });
+  this.actionMap.set("playback:subtitleDeduplication", () => {
+    const currentMode = SubtitleDeduplicationSettingsStore.getMode();
+    this.openOptionDialog({
+      title: t("sub_dedup_setting_title", {}, "Subtitle deduplication"),
+      message: t(
+        "sub_dedup_setting_description",
+        {},
+        "Merge duplicate addon subtitles, rank best matches first, and keep backup mirrors."
+      ),
+      optionRenderer: "single-choice",
+      options: [
+        {
+          id: "OFF",
+          label: t("sub_dedup_mode_off", {}, "Off"),
+          description: t(
+            "sub_dedup_mode_off_desc",
+            {},
+            "Show the full subtitle list from all addons without merging duplicates."
+          )
+        },
+        {
+          id: "SAVER",
+          label: t("sub_dedup_mode_saver", {}, "Saver"),
+          description: t(
+            "sub_dedup_mode_saver_desc",
+            {},
+            "Zero extra downloads. Deduplicates by links and file IDs, and merges clones passively on selection."
+          )
+        },
+        {
+          id: "SMART_PUBLIC",
+          label: t("sub_dedup_mode_smart", {}, "Smart"),
+          description: t(
+            "sub_dedup_mode_smart_desc",
+            {},
+            "Automatically cleans duplicates from public addons in the background without spending private API key quotas."
+          )
+        },
+        {
+          id: "FULL_EAGER",
+          label: t("sub_dedup_mode_full", {}, "Full"),
+          description: t(
+            "sub_dedup_mode_full_desc",
+            {},
+            "Automatically checks and deduplicates all subtitles across all addons for the active language (best for high limits)."
+          )
+        }
+      ],
+      selectedId: currentMode,
+      returnFocusKey: "playback:subtitleDeduplication",
+      onSelect: (option) => {
+        SubtitleDeduplicationSettingsStore.setMode(option.id);
+      }
+    });
   });
   this.actionMap.set("playback:audioSyncSampling", () => {
     const current = AudioSyncSettingsStore.get();

@@ -137,6 +137,8 @@ export function createPlayerScreenMethods49() {
           meta,
           secondary: meta,
           formatBadge: getAddonSubtitleFormatBadge(track),
+          dedupMergedCount: Math.max(0, Number(track?.dedupMergedCount || 0)),
+          dedupRank: Number.isFinite(Number(track?.dedupRank)) ? Number(track.dedupRank) : null,
           selected: Boolean(entry.selected),
           sourceType: "addon",
           isForced,

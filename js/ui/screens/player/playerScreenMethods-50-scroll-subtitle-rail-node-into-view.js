@@ -123,6 +123,15 @@ export function createPlayerScreenMethods50() {
           if (sourceDelta !== 0) {
             return sourceDelta;
           }
+          if (
+            left.sourceType === "addon" &&
+            right.sourceType === "addon" &&
+            left.dedupRank != null &&
+            right.dedupRank != null &&
+            left.dedupRank !== right.dedupRank
+          ) {
+            return left.dedupRank - right.dedupRank;
+          }
           const secondaryDelta = String(left.secondary || "").localeCompare(String(right.secondary || ""), locale, { sensitivity: "base" });
           if (secondaryDelta !== 0) {
             return secondaryDelta;
