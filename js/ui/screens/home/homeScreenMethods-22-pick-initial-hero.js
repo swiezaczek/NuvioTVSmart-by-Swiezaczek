@@ -11,7 +11,6 @@ export function createHomeScreenMethods22() {
     buildCatalogOrderKey,
     HOME_ROW_RETRY_TIMEOUT_MS,
     HOME_ROW_TIMEOUT_MS,
-    uniqueById,
     buildCollectionHomeRow,
     withTimeout,
     buildCatalogLoadingItems,
@@ -72,6 +71,7 @@ export function createHomeScreenMethods22() {
                     type: catalog.type,
                     skip: 0,
                     skipStep: catalog.skipStep,
+                    extraArgs: catalog.extraArgs,
                     supportsSkip: catalog.supportsSkip !== false,
                     forceRefresh
                   }),
@@ -80,13 +80,26 @@ export function createHomeScreenMethods22() {
               )
             );
             const rowKey = buildModernRowKey(catalog);
-            const row = {
-              ...catalog,
-              result: result?.status === "success" ? result : allowLoading ? { status: "loading" } : result,
-              loadingItems: allowLoading && result?.status !== "success" ? buildCatalogLoadingItems(rowKey, loadingCount) : null,
-              homeCatalogKey: buildCatalogOrderKey(catalog.addonId, catalog.type, catalog.catalogId),
-              homeCatalogDisableKey: buildCatalogDisableKey(catalog.addonBaseUrl, catalog.type, catalog.catalogId, catalog.catalogName)
-            };
+            const homeCatalogKey = buildCatalogOrderKey(catalog.addonId, catalog.type, catalog.catalogId);
+            // As on Android, a failed request leaves the row already on screen untouched.
+            const shownRow =
+              allowLoading && result?.status !== "success"
+                ? (this.rows || []).find(
+                    (entry) =>
+                      entry.homeCatalogKey === homeCatalogKey &&
+                      entry.addonBaseUrl === catalog.addonBaseUrl &&
+                      entry.result?.data?.items?.length
+                  )
+                : null;
+            const row = shownRow
+              ? { ...shownRow, retryPending: true }
+              : {
+                  ...catalog,
+                  result: result?.status === "success" ? result : allowLoading ? { status: "loading" } : result,
+                  loadingItems: allowLoading && result?.status !== "success" ? buildCatalogLoadingItems(rowKey, loadingCount) : null,
+                  homeCatalogKey,
+                  homeCatalogDisableKey: buildCatalogDisableKey(catalog.addonBaseUrl, catalog.type, catalog.catalogId, catalog.catalogName)
+                };
             if (onRow && (row.result?.status === "success" || allowLoading)) {
               onRow(row);
             }
@@ -140,15 +153,19 @@ export function createHomeScreenMethods22() {
       return [...pinnedTopRows, ...orderedRows];
     },
     retryPendingCatalogRows() {
-      if (this.catalogRetryInFlight) {
+      const token = this.homeLoadToken;
+      // A retry from an older load drops its rows, so only one with the current token counts.
+      if (this.catalogRetryToken === token) {
+        // Rows that failed after it started are picked up when it ends.
+        this.catalogRetryQueued = true;
         return;
       }
-      const pendingRows = (this.rows || []).filter((row) => row?.result?.status === "loading");
+      const pendingRows = (this.rows || []).filter((row) => row?.result?.status === "loading" || row?.retryPending);
       if (!pendingRows.length) {
         return;
       }
-      const token = this.homeLoadToken;
-      this.catalogRetryInFlight = true;
+      this.catalogRetryToken = token;
+      this.catalogRetryQueued = false;
       const retryBatchSize = Math.max(1, Number(this.getDeferredCatalogBatchSize() || pendingRows.length || 1));
       (async () => {
         for (let index = 0; index < pendingRows.length; index += retryBatchSize) {
@@ -166,6 +183,7 @@ export function createHomeScreenMethods22() {
                     type: row.type,
                     skip: 0,
                     skipStep: row.skipStep,
+                    extraArgs: row.extraArgs,
                     supportsSkip: row.supportsSkip !== false
                   }),
                   HOME_ROW_RETRY_TIMEOUT_MS,
@@ -178,14 +196,11 @@ export function createHomeScreenMethods22() {
               if (token !== this.homeLoadToken || Router.getCurrent() !== "home") {
                 return null;
               }
-              const updatedRow = { ...row, result };
+              const updatedRow = { ...row, result, retryPending: false };
               const combinedByKey = new Map((this.rows || []).map((entry) => [entry.homeCatalogKey, entry]));
               combinedByKey.set(updatedRow.homeCatalogKey, updatedRow);
               this.rows = this.sortAndFilterRows(Array.from(combinedByKey.values()), this.collections);
-              this.heroCandidates = uniqueById(this.collectHeroCandidates(this.rows));
-              if (!this.heroItem) {
-                this.heroItem = this.pickInitialHero();
-              }
+              this.refreshHeroCandidates();
               this.requestBackgroundRender();
               return updatedRow;
             })
@@ -201,8 +216,11 @@ export function createHomeScreenMethods22() {
           }
         }
       })().finally(() => {
-        if (token === this.homeLoadToken) {
-          this.catalogRetryInFlight = false;
+        if (this.catalogRetryToken === token) {
+          this.catalogRetryToken = null;
+          if (this.catalogRetryQueued && token === this.homeLoadToken) {
+            this.retryPendingCatalogRows();
+          }
         }
       });
     }

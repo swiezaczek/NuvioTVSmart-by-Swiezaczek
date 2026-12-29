@@ -1,5 +1,6 @@
-import { customPosterForItem, posterFallbackAttributes } from "../../../core/poster/customPoster.js";
-/* eslint-disable no-unused-vars */
+import { contentTextDirection } from "../../../core/util/contentTextDirection.js";
+import { posterFallbackAttributes } from "../../../core/poster/customPoster.js";
+import { posterGridArtwork, renderPosterGridLogo } from "../../components/posterGrid.js";
 import * as internals from "./discoverScreen.js";
 
 export function createDiscoverScreenMethods01() {
@@ -14,20 +15,21 @@ export function createDiscoverScreenMethods01() {
     isTitleItemWatched,
     renderTitleStatusBadge,
     renderTitleWatchedBadge,
+    updateRenderedTitleBadges,
     getSidebarProfileState,
     renderLoadingIndicator,
     catalogSkipStep,
     catalogSupportsExtra,
     PICKER_MENU_EXIT_MS,
     formatAddonTypeLabel,
+    formatGenreLabel,
     escapeHtml,
-    t,
-    extractReleaseYear
+    t
   } = internals;
   const DISCOVER_ITEM_WINDOW_SIZE = 40;
   const DISCOVER_ITEM_WINDOW_AHEAD = 8;
 
-  const methods = {
+  return {
     clearClosingPicker() {
       if (this.closingPickerTimer) {
         clearTimeout(this.closingPickerTimer);
@@ -75,6 +77,7 @@ export function createDiscoverScreenMethods01() {
       });
     },
     async refreshWatchedTitleIds(items = this.items) {
+      const refreshToken = (this.watchedRefreshToken = (this.watchedRefreshToken || 0) + 1);
       const watchedItems = await watchedItemsRepository.getAll(5000).catch(() => []);
       const projectedItems = await watchedTitleStateRepository
         .getTitleWatchedItems(Array.isArray(items) ? items : [], {
@@ -82,30 +85,14 @@ export function createDiscoverScreenMethods01() {
           limit: 5000
         })
         .catch(() => watchedItems);
+      // The first page may arrive before the history: the newest refresh knows more titles.
+      if (refreshToken !== this.watchedRefreshToken) {
+        return;
+      }
       this.watchedTitleIds = buildWatchedTitleIdSet(projectedItems);
     },
     updateRenderedWatchedBadges() {
-      const grid = this.container?.querySelector?.("#discoverGridMount");
-      if (!grid) {
-        return false;
-      }
-      const cards = grid.querySelectorAll(".seeall-card.focusable");
-      cards.forEach((card) => {
-        const itemIndex = Number(card.dataset?.itemIndex);
-        const item = Number.isInteger(itemIndex) ? this.items?.[itemIndex] : null;
-        const posterWrap = card.querySelector(".seeall-card-poster-wrap");
-        if (!item || !posterWrap) {
-          return;
-        }
-        const watched = isTitleItemWatched(item, this.watchedTitleIds);
-        const badge = posterWrap.querySelector(".title-watched-badge");
-        if (watched && !badge) {
-          posterWrap.insertAdjacentHTML("beforeend", renderTitleWatchedBadge());
-        } else if (!watched && badge) {
-          badge.remove();
-        }
-      });
-      return true;
+      updateRenderedTitleBadges(this.container, this.items, this.watchedTitleIds);
     },
     getRouteStateKey() {
       return "discover";
@@ -152,16 +139,6 @@ export function createDiscoverScreenMethods01() {
       this.lastFocusedAction = String(snapshot.lastFocusedAction || "discoverFilterType");
       this.lastFocusedKey = snapshot.lastFocusedKey ? String(snapshot.lastFocusedKey) : null;
       this.lastFocusedDiscoverItemId = String(snapshot.lastFocusedDiscoverItemId || "");
-      if (this.lastFocusedKey || this.lastFocusedDiscoverItemId) {
-        const focusedIndex = this.items.findIndex(
-          (item, idx) =>
-            (this.lastFocusedKey && `item:${item?.id || idx}` === this.lastFocusedKey) ||
-            (this.lastFocusedDiscoverItemId && String(item?.id || "") === this.lastFocusedDiscoverItemId)
-        );
-        if (focusedIndex >= this.renderedItemsLimit) {
-          this.renderedItemsLimit = focusedIndex + 1;
-        }
-      }
       this.savedScrollTop = Number(snapshot.savedScrollTop || 0);
       this.rowFocusedIndexByRow =
         snapshot.rowFocusedIndexByRow && typeof snapshot.rowFocusedIndexByRow === "object" ? { ...snapshot.rowFocusedIndexByRow } : {};
@@ -169,7 +146,8 @@ export function createDiscoverScreenMethods01() {
       this.sidebarExpanded = Boolean(this.layoutPrefs?.modernSidebar && snapshot.sidebarExpanded);
       this.sidebarFocusIndex = Number(snapshot.sidebarFocusIndex || 0);
       this.pillIconOnly = Boolean(snapshot.pillIconOnly);
-      this.loading = false;
+      // The screen was left before its first page arrived: load it again.
+      this.loading = !this.items.length && this.hasMore;
       this.updateCatalogOptions();
       this.pendingRestoreFocus = true;
       this.preserveViewportOnNextRender = false;
@@ -224,9 +202,6 @@ export function createDiscoverScreenMethods01() {
       this.rowFocusedIndexByRow = {};
       this.pendingRestoreFocus = false;
       this.preserveViewportOnNextRender = false;
-      this._discoverRenderedGridState = null;
-      this._discoverLoadingRendered = null;
-      this._discoverNavRowCache = null;
       this.discoverVerticalFastScrollState = null;
       this.discoverVerticalFastScrollEndTimer = null;
       this.nextSkip = 0;
@@ -250,20 +225,23 @@ export function createDiscoverScreenMethods01() {
         this.sidebarProfile = profile;
       });
 
+      // Android watches the history next to the content load: a slow tracking service
+      // only delays the badges.
+      if (!hasRestoredRouteState) {
+        this.watchedTitleIds = new Set();
+      }
+      const watchedTitleIdsPromise = this.refreshWatchedTitleIds();
       void (async () => {
         try {
-          await this.refreshWatchedTitleIds();
-          if (routeLoadToken !== this.loadToken || Router.getCurrent() !== "discover") {
+          if (!hasRestoredRouteState || this.loading) {
+            await this.loadCatalogsAndContent();
             return;
           }
-          if (hasRestoredRouteState) {
+          await watchedTitleIdsPromise;
+          if (routeLoadToken === this.loadToken && Router.getCurrent() === "discover") {
             this.suppressInitialLoadingRenders = false;
-            if (!this.updateRenderedWatchedBadges()) {
-              this.requestRender();
-            }
-            return;
+            this.requestRender();
           }
-          await this.loadCatalogsAndContent();
         } catch (err) {
           if (routeLoadToken !== this.loadToken || Router.getCurrent() !== "discover") {
             return;
@@ -352,11 +330,19 @@ export function createDiscoverScreenMethods01() {
       return this.catalogOptions.find((entry) => entry.key === this.selectedCatalogKey) || null;
     },
     getDiscoverContextLabel(selectedCatalog = null) {
-      return selectedCatalog
-        ? `${selectedCatalog.addonName || "Addon"} • ${formatAddonTypeLabel(selectedCatalog.type)}`
-        : "Choose a catalog to start browsing";
+      if (!selectedCatalog) {
+        return "";
+      }
+      const segments = [selectedCatalog.addonName || "Addon"];
+      if (this.layoutPrefs?.catalogTypeSuffixEnabled !== false) {
+        segments.push(formatAddonTypeLabel(selectedCatalog.type));
+      }
+      if (this.selectedGenre && this.selectedGenre !== "Default") {
+        segments.push(formatGenreLabel(this.selectedGenre));
+      }
+      return segments.join(" • ");
     },
-    getDiscoverRenderItems() {
+    renderDiscoverCards(selectedCatalog = null, startIndex = 0) {
       // Tizen fast path: paged catalogs accumulate hundreds of items across
       // loads. Render bounded windows and expand as focus or scrolling nears
       // the current end. Finite sets render fully.
@@ -365,47 +351,37 @@ export function createDiscoverScreenMethods01() {
       const renderLimit = Number.isFinite(currentRenderLimit)
         ? Math.max(DISCOVER_ITEM_WINDOW_SIZE, currentRenderLimit)
         : DISCOVER_ITEM_WINDOW_SIZE;
-      return allItems.length > DISCOVER_ITEM_WINDOW_SIZE && this.hasMore && ScreenUtils.shouldSkipRouteEnter(this)
-        ? allItems.slice(0, Math.min(allItems.length, renderLimit))
-        : allItems;
-    },
-    renderDiscoverCard(rawItem, index, selectedCatalog = null) {
-      // Android's Landscape Poster Mode applies to Discover too, not only Home.
-      const forceLandscape = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
-      const isLandscape =
-        forceLandscape ||
-        String(rawItem?.posterShape || "")
-          .trim()
-          .toLowerCase() === "landscape";
-      const item = customPosterForItem(rawItem, "search", isLandscape ? "landscape" : "poster");
-      // Android uses the backdrop family when Landscape Poster Mode
-      // forces a portrait item wide, and the addon's own poster when
-      // only that item declares itself landscape.
-      const cardImage = isLandscape
-        ? forceLandscape
-          ? item.landscapePoster || item.background || item.backdrop || item.poster
-          : item.poster || item.landscapePoster || item.background || item.backdrop
-        : item.poster;
-      return `
-                  <article class="discover-card seeall-card focusable${isLandscape ? " is-landscape" : ""}"
+      const renderItems =
+        allItems.length > DISCOVER_ITEM_WINDOW_SIZE && this.hasMore && ScreenUtils.shouldSkipRouteEnter(this)
+          ? allItems.slice(0, Math.min(allItems.length, renderLimit))
+          : allItems;
+      return renderItems.length
+        ? renderItems
+            .slice(startIndex)
+            .map((sourceItem, offset) => {
+              const { item, forced, shapeClass, image, logo } = posterGridArtwork(sourceItem, "search", this.layoutPrefs);
+              return `
+                  <article class="discover-card seeall-card focusable${shapeClass}"
                             data-action="openDetail"
                             data-item-id="${escapeHtml(item.id || "")}"
                             data-item-type="${escapeHtml(item.type || selectedCatalog?.type || "movie")}"
                             data-item-title="${escapeHtml(item.name || "Untitled")}"
                             data-poster-src="${escapeHtml(item.poster || "")}"
                             data-backdrop-src="${escapeHtml(item.background || item.backdrop || "")}"
+                            data-logo-src="${escapeHtml(item.logo || "")}"
                             data-addon-base-url="${escapeHtml(selectedCatalog?.addonBaseUrl || item.addonBaseUrl || "")}"
                             data-addon-id="${escapeHtml(selectedCatalog?.addonId || item.addonId || "")}"
                             data-addon-name="${escapeHtml(selectedCatalog?.addonName || item.addonName || "")}"
                             data-catalog-type="${escapeHtml(selectedCatalog?.type || item.catalogType || "")}"
-                            data-focus-key="${escapeHtml(`item:${item.id || index}`)}"
-                            data-item-index="${index}">
+                            data-focus-key="${escapeHtml(`item:${item.id || startIndex + offset}`)}"
+                            data-item-index="${startIndex + offset}">
                      <div class="seeall-card-poster-wrap">
                        ${
-                         cardImage
-                           ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item, isLandscape && forceLandscape)} data-src="${escapeHtml(cardImage)}" alt="" loading="lazy" decoding="async" />`
+                         image
+                           ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item, forced)} data-src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" />`
                            : `<div class="seeall-card-poster placeholder"></div>`
                        }
+                       ${renderPosterGridLogo(escapeHtml(logo))}
                        ${
                          typeof renderTitleStatusBadge === "function"
                            ? renderTitleStatusBadge(item, this.watchedTitleIds)
@@ -414,27 +390,12 @@ export function createDiscoverScreenMethods01() {
                              : ""
                        }
                      </div>
-                     ${
-                       this.layoutPrefs?.posterLabelsEnabled !== false
-                         ? `
-                       <div class="seeall-card-title">${escapeHtml(item.name || "Untitled")}</div>
-                       <div class="seeall-card-year">${escapeHtml(extractReleaseYear(item))}</div>
-                     `
-                         : ""
-                     }
+                     <div class="seeall-card-title" dir="${contentTextDirection(item.name)}">${escapeHtml(item.name || "Untitled")}</div>
                    </article>
                  `;
-    },
-    renderDiscoverCards(selectedCatalog = null, renderItems = null) {
-      const items = Array.isArray(renderItems)
-        ? renderItems
-        : typeof this.getDiscoverRenderItems === "function"
-          ? this.getDiscoverRenderItems()
-          : methods.getDiscoverRenderItems.call(this);
-      const renderCard = typeof this.renderDiscoverCard === "function" ? this.renderDiscoverCard : methods.renderDiscoverCard;
-      return items.length
-        ? items.map((item, index) => renderCard.call(this, item, index, selectedCatalog)).join("")
-        : `<div class="seeall-empty">${escapeHtml(t("catalog_see_all_empty_title", {}, "No items available"))}</div>`;
+            })
+            .join("")
+        : "";
     },
     maybeExpandRenderedItems(index) {
       if (!this.hasMore || !ScreenUtils.shouldSkipRouteEnter(this)) {
@@ -457,15 +418,33 @@ export function createDiscoverScreenMethods01() {
       return true;
     },
     renderDiscoverLoadingMarkup() {
-      return this.loading
-        ? `
+      if (this.loading) {
+        return `
             <div class="seeall-loading">
               ${renderLoadingIndicator()}
               <span>${escapeHtml(t("discover_loading", {}, "Loading..."))}</span>
             </div>
-          `
-        : "";
+          `;
+      }
+      if (this.items.length) {
+        return "";
+      }
+      const [title, subtitle] = this.getSelectedCatalog()
+        ? [
+            t("discover_empty_no_content_title", {}, "No content found"),
+            t("discover_empty_no_content_subtitle", {}, "Try a different genre or catalog")
+          ]
+        : [
+            t("discover_empty_no_catalog_title", {}, "Select a catalog"),
+            t("discover_empty_no_catalog_subtitle", {}, "Choose a discover catalog to browse")
+          ];
+      return `
+            <div class="search-empty-state">
+              <span class="search-empty-icon material-icons" aria-hidden="true">search</span>
+              <h2>${escapeHtml(title)}</h2>
+              <p>${escapeHtml(subtitle)}</p>
+            </div>
+          `;
     }
   };
-  return methods;
 }

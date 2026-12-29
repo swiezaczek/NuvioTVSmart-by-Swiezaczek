@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./streamScreen.js";
 
 const STREAM_BACK_NAV_GUARD_MS = 1000;

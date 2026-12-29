@@ -1,5 +1,5 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { VegaTorrentService } from "../../../core/p2p/vegaTorrentService.js";
 import { toCurrentCncVerseHlsUrl } from "./legacyCncVerseHlsUrl.js";
 
 // Android TV lets Media3 DefaultLoadErrorHandlingPolicy(6) retry 6 times with
@@ -217,6 +217,36 @@ export function createPlayerScreenMethods36() {
       ) {
         return true;
       }
+      if (Environment?.isTizen?.() && currentEngine !== "tizen-avplay" && PlayerController.isLivePlaybackItemType?.() !== true) {
+        // hls.js cannot recover from some mid-playback stalls (for example a
+        // forward seek on Tizen); AVPlay plays the same HLS source natively.
+        const avplayEngine =
+          typeof PlayerController.getPlatformAvplayEngineName === "function"
+            ? PlayerController.getPlatformAvplayEngineName()
+            : "tizen-avplay";
+        const targetEngine =
+          currentEngine !== avplayEngine && typeof PlayerController.getAlternativePlaybackEngine === "function"
+            ? PlayerController.getAlternativePlaybackEngine(stalledPlaybackUrl)
+            : null;
+        if (targetEngine) {
+          const sourceCandidate = this.getStreamCandidateByUrl(stalledPlaybackUrl) || this.getCurrentStreamCandidate();
+          console.warn("Playback stalled after engine validation; switching player engine", {
+            url: stalledPlaybackUrl,
+            from: currentEngine,
+            to: targetEngine
+          });
+          this.armPostValidationRecoveryValidation();
+          void this.playStreamByUrl(stalledPlaybackUrl, {
+            preservePanel: true,
+            preservePlaybackState: true,
+            resetSilentAudioState: false,
+            preservePlaybackRecoveryState: true,
+            forceEngine: targetEngine,
+            sourceCandidate
+          });
+          return true;
+        }
+      }
       if (Number(this.postValidationSameEngineRecoveryAttempts || 0) >= POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS) {
         return false;
       }
@@ -254,6 +284,9 @@ export function createPlayerScreenMethods36() {
         /^https?:\/\//i.test(url) &&
         (allowAfterFirstFrame || !this.hasPresentedPlaybackFrame) &&
         !this.currentEngineFsStream &&
+        // The converted file already comes from the local service: reopening it
+        // only throws away the conversion (#2103).
+        !PlayerController.isPlayingTizenConvertedAudio?.() &&
         this.tizenLocalProxyRequiredUrl !== url
       );
     },
@@ -499,6 +532,9 @@ export function createPlayerScreenMethods36() {
       }
     },
     async fetchCurrentEngineFsStats({ timeoutMs = 3500 } = {}) {
+      if (VegaTorrentService.isAvailable()) {
+        return this.currentEngineFsStream ? VegaTorrentService.stats().catch(() => null) : null;
+      }
       const statsUrl = this.getCurrentEngineFsStatsUrl();
       if (!statsUrl) {
         return null;

@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import { requestAppExit } from "../../navigation/appExit.js";
 import * as internals from "./discoverScreen.js";
 
@@ -39,6 +38,19 @@ export function createDiscoverScreenMethods06() {
         });
       });
     },
+    showMoreNearEnd() {
+      const scroller = this.getContentScroller();
+      if (
+        this.shouldAutoLoadMoreFromScroll(scroller) &&
+        this.maybeExpandRenderedItems(this.renderedItemsLimit - 1) &&
+        !this.appendRenderedDiscoverCards()
+      ) {
+        this.updateRenderedDiscoverResults();
+      }
+      if (this.shouldAutoLoadMoreFromScroll(scroller)) {
+        this.loadNextPage({ preserveViewport: true });
+      }
+    },
     bindShellEvents() {
       if (typeof window !== "undefined" && typeof window.addEventListener === "function" && !this._discoverResizeHandler) {
         this._discoverResizeHandler = () => {
@@ -56,14 +68,7 @@ export function createDiscoverScreenMethods06() {
         () => {
           this.savedScrollTop = Number(scroller.scrollTop || 0);
           this.scheduleDiscoverPosterHydration();
-          if (this.shouldAutoLoadMoreFromScroll(scroller)) {
-            if (this.maybeExpandRenderedItems(this.renderedItemsLimit - 1)) {
-              this.updateRenderedDiscoverResults();
-            }
-          }
-          if (this.shouldAutoLoadMoreFromScroll(scroller)) {
-            this.loadNextPage({ preserveViewport: true });
-          }
+          this.showMoreNearEnd();
         },
         { passive: true }
       );
@@ -364,6 +369,7 @@ export function createDiscoverScreenMethods06() {
       this._discoverLoadingRendered = null;
       this._discoverNavRowCache = null;
       this.suppressHoldMenuEnterUntilKeyUp = false;
+      this.navModel = null;
       ScreenUtils.hide(this.container);
     }
   };

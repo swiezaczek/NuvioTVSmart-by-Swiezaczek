@@ -66,6 +66,7 @@ export function createHomeScreenMethods20() {
       // Preserved/route-resumed Home already has a settled CW surface. The cold
       // path below replaces this with the snapshot-aware initial state.
       this.continueWatchingInitialResolved = true;
+      this.homeStableGateReleased = true;
       if (returnFocusState?.layoutMode) {
         this.pendingBackFocusState = returnFocusState;
       } else if (!navigationContext?.isBackNavigation) {
@@ -112,6 +113,18 @@ export function createHomeScreenMethods20() {
       let shouldRepaintPreservedHome = false;
       if (isHomeRouteReturn && this.hasLoadedOnce && Array.isArray(this.rows) && this.rows.length) {
         const renderedCatalogRowKeys = getRenderedHomeCatalogRowKeys(this.container);
+        // The restored focus restarts the poster flow before the deferred refresh reads the settings.
+        // The other preferences keep describing the preserved DOM until that refresh renders.
+        const prefs = LayoutPreferences.get();
+        this.layoutPrefs = {
+          ...this.layoutPrefs,
+          modernLandscapePostersEnabled: prefs.modernLandscapePostersEnabled,
+          focusedPosterBackdropExpandEnabled: prefs.focusedPosterBackdropExpandEnabled,
+          focusedPosterBackdropExpandDelaySeconds: prefs.focusedPosterBackdropExpandDelaySeconds,
+          focusedPosterBackdropTrailerEnabled: prefs.focusedPosterBackdropTrailerEnabled,
+          focusedPosterBackdropTrailerMuted: prefs.focusedPosterBackdropTrailerMuted,
+          focusedPosterBackdropTrailerPlaybackTarget: prefs.focusedPosterBackdropTrailerPlaybackTarget
+        };
         this.collections = CollectionsStore.get();
         this.rows = this.sortAndFilterRows(this.rows, this.collections);
         shouldRepaintPreservedHome = Boolean(
@@ -119,7 +132,7 @@ export function createHomeScreenMethods20() {
         );
       }
       const canResumePreservedTvHome = Boolean(
-        (Platform.isTizen() || Platform.isWebOS()) &&
+        Platform.isTv() &&
         isHomeRouteReturn &&
         this.homeDomPreserved &&
         this.hasLoadedOnce &&
@@ -202,6 +215,7 @@ export function createHomeScreenMethods20() {
         return;
       }
       this.homeDomPreserved = false;
+      this.resetHomeRowCompletion?.();
       this.container.classList.remove("home-dom-preserved");
       this.container.style.removeProperty("position");
       this.container.style.removeProperty("top");
@@ -236,6 +250,8 @@ export function createHomeScreenMethods20() {
       this.hasPaintedInitialHomeContent = false;
       this.hasAppliedInitialContinueWatchingFocus = false;
       this.isInitialHomeLoading = true;
+      this.homeStableGateReleased = false;
+      this.homeCatalogsExpected = true;
       this.ensureStartupSyncSubscription();
       this.layoutPrefs = LayoutPreferences.get();
       this.renderedSyncSensitiveSignature = this.buildSyncSensitiveHomeSignature();
@@ -252,6 +268,10 @@ export function createHomeScreenMethods20() {
       // prevents catalog cards from becoming the accidental focus anchor.
       this.continueWatchingLoading = continueWatchingEnabled && !this.continueWatchingInitialResolved;
       this.heroCandidates = [];
+      this.heroItemOrder = [];
+      this.heroEnrichments = null;
+      this.heroIndex = 0;
+      this.heroOnlyRows = [];
       this.heroItem = this.pickInitialHero();
       // Paint from local profile/member/avatar state first. Remote membership and
       // avatar refresh is already started by loadData after this first render.
@@ -262,7 +282,7 @@ export function createHomeScreenMethods20() {
       // snapshot above is the first paint; keep the route and remote navigation
       // responsive while the existing progressive loader fills the rows.
       const loadToken = this.homeLoadToken;
-      this.scheduleInitialHomeLoadTimeout(loadToken);
+      this.scheduleInitialHomeLoadTimeout();
       void this.loadData({ background: false })
         .then(() => {
           if (loadToken !== this.homeLoadToken || Router.getCurrent() !== "home") {

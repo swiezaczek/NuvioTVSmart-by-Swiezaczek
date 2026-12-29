@@ -23,7 +23,7 @@ const requireConfiguredRuntimeEnv = /^(1|true|yes|on)$/i.test(
 );
 const requireFromRoot = createRequire(import.meta.url);
 
-const appName = "Nuvio TV";
+const appName = "Nuvio";
 const defaultTizenPackageId = "NuvioTV001";
 const defaultTizenAppId = "NuvioTV001.NuvioTV";
 const defaultWidgetUri = "https://nuvio.tv";
@@ -402,6 +402,10 @@ async function stageTizenPluginService() {
       path.join(stagingDir, "services/phone-config.cjs")
     ),
     cp(
+      path.join(rootDir, "services/lan-address.cjs"),
+      path.join(stagingDir, "services/lan-address.cjs")
+    ),
+    cp(
       path.join(rootDir, tizenPluginServiceSourceRelativePath),
       path.join(stagingDir, tizenPluginServiceSourceRelativePath)
     ),
@@ -479,6 +483,7 @@ async function stagePackage({
     )
   ]);
   await pruneCssFileForPlatform(path.join(stagingDir, "css", "bundle.css"), "tizen");
+  await pruneCssFileForPlatform(path.join(stagingDir, "css", "bundle-rtl.css"), "tizen");
   // webOS-only library; nothing in the Tizen package references it.
   await rm(path.join(stagingDir, "assets", "libs", "webOSTV.js"), { force: true });
   if (includeEngineFsService) {
@@ -823,6 +828,8 @@ function requiredTizenServiceFiles({
           tizenEngineFsServiceRelativePath,
           `${tizenEngineFsRuntimeDirRelativePath}/media-http.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/tizen-media-runtime-patch.cjs`,
+          `${tizenEngineFsRuntimeDirRelativePath}/enginefs-upload-speed-patch.cjs`,
+          `${tizenEngineFsRuntimeDirRelativePath}/enginefs-seeds-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-proxy-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/usenet-nzb-selection-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/usenet-provider-test-patch.cjs`,
@@ -834,6 +841,7 @@ function requiredTizenServiceFiles({
           `${tizenEngineFsRuntimeDirRelativePath}/playback-http2-fallback-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-connection-reuse-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/playback-redirect-pinning-patch.cjs`,
+          `${tizenEngineFsRuntimeDirRelativePath}/playback-url-encoding-patch.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/tx3g-subtitle-parser.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/tx3g-subtitle-service.cjs`,
           `${tizenEngineFsRuntimeDirRelativePath}/embedded-text-subtitle-parser.cjs`,
@@ -886,6 +894,8 @@ async function assertTizenServicePackage(
     const runtimeSource = runtimeEntry ? await runtimeEntry.async("string") : "";
     for (const marker of [
       "/* NUVIO_CACHE_ROUTES */",
+      "/* NUVIO_ENGINEFS_UPLOAD_SPEED */",
+      "/* NUVIO_ENGINEFS_SEEDS */",
       "/* NUVIO_USENET_NZB_SELECTION */",
       "/* NUVIO_USENET_PROVIDER_TEST */",
       "/* NUVIO_USENET_STATS */",

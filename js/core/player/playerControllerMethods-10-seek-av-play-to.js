@@ -1,6 +1,24 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerController.js";
+import { WATCH_PROGRESS_COMPLETED_THRESHOLD } from "../../domain/model/watchProgress.js";
 import { getAvPlayCallTrace } from "./engines/avplayCallTrace.js";
+
+// Upper bound for the paint wait below, for a page that gets no frames.
+const SEEK_PAINT_FALLBACK_MS = 250;
+
+// The second frame callback runs once the first frame has been drawn.
+function afterNextPaint(run) {
+  if (typeof requestAnimationFrame !== "function") return run();
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallback);
+    run();
+  };
+  const fallback = setTimeout(finish, SEEK_PAINT_FALLBACK_MS);
+  requestAnimationFrame(() => requestAnimationFrame(finish));
+  return true;
+}
 
 export function createPlayerControllerMethods10() {
   const { AVPLAY_SEEK_TIMEOUT_MS, logTizenAvPlayDebug, Platform } = internals;
@@ -81,6 +99,7 @@ export function createPlayerControllerMethods10() {
         state: this.getAvPlayState(),
         api: typeof avplay.seekTo === "function" ? "seekTo" : "jump"
       });
+      this.selectFirstAvPlayTextTrackBeforeSeek();
       this.avplaySeekRequestToken = seekToken;
       this.avplaySeekInFlight = true;
       this.avplayActiveSeekTargetMs = normalizedTargetMs;
@@ -215,11 +234,28 @@ export function createPlayerControllerMethods10() {
           elapsedMs: this.avplayLastSeekOutcome.elapsedMs,
           state: this.getAvPlayState()
         });
+        // After a rejected position, the next seek that follows an audio track
+        // switch freezes the app, and a video that was already playing stays
+        // still (#2593). Let the screen reopen the file instead.
+        if (
+          !success &&
+          (emitEvents || !this.avplayPlaybackStarted) &&
+          /INVALID_?VALUES/i.test(`${errorValue?.name || ""} ${errorValue?.message || ""} ${errorValue || ""}`)
+        ) {
+          this.emitVideoEvent("avplayseekrejected", {
+            targetMs: normalizedTargetMs,
+            // Where the video was, when this was a seek during playback.
+            returnMs: this.avplayPlaybackStarted ? previousCurrentMs : null
+          });
+          if (!this.isUsingAvPlay()) return;
+        }
         this.avplayReady = true;
         this.reapplyAvPlayPlaybackRate();
+        // Subtitles first: the audio calls sync the tracks and would adopt the
+        // text track that was selected only for the seek.
+        this.applyPendingAvPlaySubtitleTrackSelection();
         this.retryPendingAvPlayStartupAudioTrackSelection();
         this.applyPendingAvPlayAudioTrackSelection();
-        this.applyPendingAvPlaySubtitleTrackSelection();
         this.applyAvPlayExternalSubtitleDelay();
         if (pendingPlaybackAction !== "pause" && !pauseAfterSeek && (resumedFromPendingAction || (shouldRestartTick && this.isPlaying))) {
           this.startAvPlayTickTimer();
@@ -394,6 +430,17 @@ export function createPlayerControllerMethods10() {
           return false;
         }
       };
+      const runNativeSeek = () => {
+        // seekTo() blocks the page until the target has data: 1 to 12 s on a
+        // Tizen 4 TV. Let the seek spinner reach the screen first (#2462).
+        if (emitEvents && this.avplayPlaybackStarted) {
+          return afterNextPaint(() => {
+            if (seekToken !== Number(this.avplaySeekRequestToken || 0) || !this.isUsingAvPlay()) return false;
+            return dispatchNativeSeek();
+          });
+        }
+        return dispatchNativeSeek();
+      };
 
       if (seekStartPromise && typeof seekStartPromise.then === "function") {
         let waitTimer = null;
@@ -410,12 +457,12 @@ export function createPlayerControllerMethods10() {
             }
           })
           .then(() => {
-            dispatchNativeSeek();
+            runNativeSeek();
           });
         return true;
       }
 
-      return dispatchNativeSeek();
+      return runNativeSeek();
     },
     seekToSeconds(targetSeconds, { exact = false, paused = this.video?.paused, queueIfInFlight = false } = {}) {
       const seconds = Number(targetSeconds || 0);
@@ -456,6 +503,18 @@ export function createPlayerControllerMethods10() {
         return Boolean(this.avplayEnded);
       }
       return Boolean(this.video?.ended);
+    },
+    // AVPlay reports completion when the data runs out, even far before the
+    // duration in the file header. Android only ends once the clock gets there.
+    // A zero position is a reset native clock, not evidence of an early end.
+    isAvPlayEndedEarly() {
+      const positionMs = Number(this.avplayCurrentTimeMs || 0);
+      return (
+        this.isUsingAvPlay() &&
+        this.isPlaybackEnded() &&
+        positionMs > 0 &&
+        positionMs < Number(this.avplayDurationMs || 0) * WATCH_PROGRESS_COMPLETED_THRESHOLD
+      );
     },
     getPlaybackReadyState() {
       if (this.isUsingAvPlay()) {

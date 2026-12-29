@@ -1,6 +1,5 @@
 import { hasWatchProgressStarted, isWatchProgressCompleted } from "../../../domain/model/watchProgress.js";
 import { canShuffleDetailEpisodes, detailShuffleSettings } from "./detailEpisodeShuffle.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
 
 export function createMetaDetailsScreenMethods07() {
@@ -159,7 +158,8 @@ export function createMetaDetailsScreenMethods07() {
         return "";
       }
       const mode = ["autoplay", "background"].includes(this.trailerPlaybackMode) ? this.trailerPlaybackMode : "manual";
-      return ` detail-trailer-active detail-trailer-${mode}${this.trailerVisualReady ? " detail-trailer-ready" : ""}`;
+      // "active" is the full-screen trailer that hides the page; a background trailer only replaces the backdrop.
+      return `${mode === "background" ? "" : " detail-trailer-active"} detail-trailer-${mode}${this.trailerVisualReady ? " detail-trailer-ready" : ""}`;
     },
     renderSeriesLayout(meta) {
       const backdrop = resolveDetailBackdropUrl(meta);
@@ -237,7 +237,7 @@ export function createMetaDetailsScreenMethods07() {
       const heroDescription = meta.description || t("detail.noDescription", {}, "No description.");
       const logoOrTitle = meta.logo
         ? `<img src="${escapeAttribute(meta.logo)}" class="series-detail-logo" alt="${escapeHtml(meta.name || "logo")}" decoding="async" fetchpriority="high" />`
-        : `<h1 class="series-detail-title" dir="${contentTextDirection(heroTitle)}">${escapeHtml(heroTitle)}</h1>`;
+        : `<h1 class="series-detail-title">${escapeHtml(heroTitle)}</h1>`;
       const externalRatings = this.renderExternalRatingsRow(meta);
       const trailerSource = this.trailerSource || resolveTrailerSource(meta);
       const hasTrailerCandidate = Boolean(trailerSource);

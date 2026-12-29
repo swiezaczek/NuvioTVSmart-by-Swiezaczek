@@ -379,6 +379,7 @@ function buildFocusDeferHarness(scheduler) {
       logHomePerf: stub,
       groupNodesByOffsetTop: () => [],
       Platform: {
+        isTv: () => true,
         isTizen: () => true,
         isWebOS: () => false,
         isBackEvent: (e) => Number(e?.keyCode) === 10009,
@@ -487,6 +488,9 @@ function buildFocusDeferHarness(scheduler) {
       },
       refreshPendingHomeTrailerCleanup: stub,
       getExpandedPosterScrollAdjustments: () => ({ horizontal: 0, vertical: 0 }),
+      stopFullscreenHeroTrailer: () => false,
+      focusRowStart: () => false,
+      isConstrainedContinueWatchingCard: () => false,
       shouldUseImmediateFocusScroll: () => false,
       isPerformanceConstrained: () => false,
       isLegacyTvRuntime: () => false,

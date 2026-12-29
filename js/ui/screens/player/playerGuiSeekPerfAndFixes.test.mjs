@@ -523,9 +523,8 @@ test("source startup timeout arms for switched/initial stream and always clears 
       streamRepository: { setLocalPluginSearchPaused() {} },
       TorrentSettingsStore: { get: () => ({ p2pEnabled: false }) },
       DirectDebridResolver: { canResolveStream: () => false },
-      WebOsEngineFsResolver: { canResolveStream: () => false },
-      TizenStreamingServerResolver: {
-        canResolveStream: () => false,
+      WebOsEngineFsResolver: { canResolveStream: () => false, supportsP2p: () => false },
+      TizenStreamingServerResolver: { supportsP2p: () => false, canResolveStream: () => false,
         isUnsupportedOnCurrentTizen: () => false
       },
       logEngineFsDebug() {},
@@ -689,9 +688,11 @@ test("playStreamCandidate cleans up tizenP2p when mount token expires during res
       streamRepository: { setLocalPluginSearchPaused() {} },
       TorrentSettingsStore: { get: () => ({ p2pEnabled: true }) },
       DirectDebridResolver: { canResolveStream: () => false },
-      WebOsEngineFsResolver: { canResolveStream: () => false },
+      WebOsEngineFsResolver: { canResolveStream: () => false, supportsP2p: () => false },
       TizenStreamingServerResolver: {
         canResolveStream: () => true,
+        supportsP2p: () => true,
+        isTorrentStream: () => true,
         isUnsupportedOnCurrentTizen: () => false,
         resolve: async () => ({
           status: "success",
@@ -810,6 +811,7 @@ test("staged webOS native playback continues when proxy rewrites currentPlayback
     {
       Platform: { isTizen: () => false, isWebOS: () => true },
       TizenPlaybackProxy: null,
+      WebOsPlaybackBuffer: { isSupported: () => false },
       WebOsPlaybackProxy: {
         requiresProxy: () => true,
         resolve: async () => ({ proxied: true, url: "http://127.0.0.1:8888/proxy/proxied.mkv" })
@@ -825,6 +827,8 @@ test("staged webOS native playback continues when proxy rewrites currentPlayback
       normalizeClearKeys: () => null,
       describeSourceHost: () => "",
       isDirectMediaProbeResponse: () => false,
+      isInlineHlsUrl: () => false,
+      findExpiringLink: () => null,
       resolveTizenDirectRedirect: async () => ({})
     }
   );
@@ -847,6 +851,7 @@ test("staged webOS native playback continues when proxy rewrites currentPlayback
     cancelProgressSyncAfterSeek() {},
     flushCurrentProgress: async () => {},
     stopWebOsServiceKeepAlive() {},
+    stopWebOsPlaybackBuffer() {},
     clearWebOsTrackSelections() {},
     applyStartupAudioGateToVideo() {},
     resolveRuntimeSourceType: () => "video/x-matroska",

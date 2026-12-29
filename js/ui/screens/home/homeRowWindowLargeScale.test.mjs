@@ -695,7 +695,7 @@ test("191-row CSS containment, :has() removal, and block vertical row layout inv
 
   const parkedRule14 =
     css14.match(
-      /\.home-screen-shell \.home-row\.home-row-parked,\s*\.home-screen-shell \.home-grid-section\.home-row-parked \{[^}]*\}/
+      /\.home-screen-shell \.home-row\.home-row-parked,\s*\.home-screen-shell \.home-grid-section\.home-row-parked(?:,\s*\.search-results-row\.home-row-parked)? \{[^}]*\}/
     )?.[0] || "";
   assert.match(parkedRule14, /contain:\s*strict;/);
   assert.match(parkedRule14, /content-visibility:\s*hidden;/);

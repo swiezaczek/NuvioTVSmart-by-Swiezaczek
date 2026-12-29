@@ -35,6 +35,13 @@ export const MODERN_HOME_CONSTANTS = {
   verticalFastScrollMaxFrameMs: 48
 };
 
+// One card gives a row its real height only when every card has the same shape.
+const COMPACT_ROW_CARDS = 1;
+
+function cardShape(item) {
+  return String(item?.tileShape || item?.posterShape || "poster").toLowerCase();
+}
+
 export function renderModernHeroBadges(badges = [], escapeHtml) {
   const visibleBadges = badges.filter(Boolean);
   if (visibleBadges.length === 2) {
@@ -43,6 +50,110 @@ export function renderModernHeroBadges(badges = [], escapeHtml) {
   return visibleBadges
     .map((badge) => `<span class="home-modern-hero-badge">${escapeHtml(badge)}</span>`)
     .join("");
+}
+
+export function renderModernCatalogRow(rowData, rowIndex, context) {
+  const {
+    rowItemLimit,
+    showPosterLabels,
+    showCatalogTypeSuffix,
+    preferLandscapePosters,
+    focusedRowKey,
+    focusedItemIndex,
+    expandFocusedPoster,
+    createPosterCardMarkup,
+    formatCatalogRowTitle,
+    shouldDeferRowImages,
+    watchedTitleIds,
+    rowMarkupCache,
+    compactRowKeys,
+    posterSettings,
+    posterSettingsKey,
+    escapeHtml
+  } = context;
+  const isCollectionRow = rowData?.rowKind === "collection";
+  const items = Array.isArray(rowData?.result?.data?.items) ? rowData.result.data.items : [];
+  const rowItems = items.length ? items : rowData.loadingItems || [];
+  const rowKey = String(rowData?.homeCatalogKey || buildModernRowKey(rowData));
+  const maxItems = Math.max(1, Number(rowData.visibleItemCount || 0), Number(rowItemLimit || 15));
+  const focusedItemLimit =
+    focusedRowKey === rowKey && Number.isFinite(focusedItemIndex)
+      ? Math.max(0, Number(focusedItemIndex)) + 1
+      : 0;
+  const fullItems = isCollectionRow
+    ? rowItems
+    : rowItems.slice(0, Math.max(maxItems, focusedItemLimit));
+  const visibleItems =
+    compactRowKeys?.has(rowKey) &&
+    fullItems.every((item) => cardShape(item) === cardShape(fullItems[0]))
+      ? fullItems.slice(0, COMPACT_ROW_CARDS)
+      : fullItems;
+  const rowTitle = isCollectionRow
+    ? String(rowData.collectionTitle || rowData.collection?.title || "Collection")
+    : formatCatalogRowTitle(
+        rowData.catalogName,
+        rowData.type,
+        showCatalogTypeSuffix && !isMediaServerResumeRow(rowData)
+      );
+  const deferRowImages =
+    typeof shouldDeferRowImages === "function"
+      ? shouldDeferRowImages(rowIndex, rowKey, focusedRowKey)
+      : false;
+  const escapedRowKey = escapeHtml(rowKey);
+  // Everything a row's markup is built from; the items themselves are
+  // covered by the identity of their array, which a refresh replaces.
+  const cacheKey = [
+    rowKey,
+    rowIndex,
+    visibleItems.length,
+    rowTitle,
+    rowData.type,
+    rowData.addonBaseUrl,
+    rowData.addonId,
+    rowData.addonName,
+    Boolean(rowData.suppressPosterText),
+    showPosterLabels,
+    preferLandscapePosters,
+    deferRowImages,
+    expandFocusedPoster && focusedRowKey === rowKey ? focusedItemIndex : -1,
+    posterSettingsKey
+  ].join("\u0000");
+  const cached = rowMarkupCache && !isCollectionRow ? rowMarkupCache.get(rowItems) : null;
+  if (cached && cached.key === cacheKey && cached.watchedTitleIds === watchedTitleIds) {
+    return { rowKey, escapedRowKey, markup: cached.markup };
+  }
+  const cardsMarkup = visibleItems
+    .map((item, itemIndex) =>
+      createPosterCardMarkup(
+        item,
+        rowIndex,
+        itemIndex,
+        rowData.type,
+        rowData,
+        showPosterLabels,
+        "modern",
+        expandFocusedPoster && focusedRowKey === rowKey && focusedItemIndex === itemIndex,
+        preferLandscapePosters,
+        deferRowImages,
+        watchedTitleIds,
+        posterSettings
+      )
+    )
+    .join("");
+  const markup = `
+      <section class="home-row home-modern-row home-row-enter" data-row-key="${escapeHtml(rowKey)}" data-row-index="${rowIndex}">
+        <div class="home-row-head">
+          <h2 class="home-row-title">${escapeHtml(rowTitle)}</h2>
+        </div>
+        <div class="home-track" data-track-row-key="${escapeHtml(rowKey)}">
+          ${cardsMarkup}
+        </div>
+      </section>
+    `;
+  if (rowMarkupCache && !isCollectionRow) {
+    rowMarkupCache.set(rowItems, { key: cacheKey, watchedTitleIds, markup });
+  }
+  return { rowKey, escapedRowKey, markup };
 }
 
 export function renderModernHomeLayout({
@@ -79,7 +190,8 @@ export function renderModernHomeLayout({
   // last markup; mountedRowMarkups: row key to the markup now in the DOM.
   rowMarkupCache = null,
   mountedRowMarkups = null,
-  mountedRowItemCounts = null,
+  // Rows that only mount their first card for now (homeRowCompletion.js).
+  compactRowKeys = null,
   escapeHtml,
   escapeAttribute
 } = {}) {
@@ -93,16 +205,33 @@ export function renderModernHomeLayout({
     ? JSON.stringify([posterSettings, I18n.getLocale()])
     : "";
 
+  const rowContext = {
+    rowItemLimit,
+    showPosterLabels,
+    showCatalogTypeSuffix,
+    preferLandscapePosters,
+    focusedRowKey,
+    focusedItemIndex,
+    expandFocusedPoster,
+    createPosterCardMarkup,
+    formatCatalogRowTitle,
+    shouldDeferRowImages,
+    watchedTitleIds,
+    rowMarkupCache,
+    compactRowKeys,
+    posterSettings,
+    posterSettingsKey,
+    escapeHtml
+  };
+
   rows.forEach((rowData, rowIndex) => {
     const isCollectionRow = rowData?.rowKind === "collection";
     const items = Array.isArray(rowData?.result?.data?.items) ? rowData.result.data.items : [];
     const isLoading = rowData?.result?.status === "loading";
-    const rowItems = items.length ? items : rowData.loadingItems || [];
-    if (!rowItems.length) {
+    if (!(items.length || rowData.loadingItems?.length)) {
       return;
     }
 
-    const rowKey = String(rowData?.homeCatalogKey || buildModernRowKey(rowData));
     const seeAllId = `${rowData.addonId || "addon"}_${rowData.catalogId || "catalog"}_${rowData.type || "movie"}`;
     if (!isLoading && !isCollectionRow) {
       const catalogResultData = rowData?.result?.data || {};
@@ -117,103 +246,19 @@ export function renderModernHomeLayout({
         initialNextSkip: Number(catalogResultData.nextSkip || 0),
         initialHasMore: Boolean(catalogResultData.hasMore),
         supportsSkip: rowData.supportsSkip !== false && catalogResultData.supportsSkip !== false,
-        skipStep: Number(rowData.skipStep || catalogResultData.skipStep || 100)
+        skipStep: Number(rowData.skipStep || catalogResultData.skipStep || 100),
+        extraArgs: rowData.extraArgs || {}
       });
     }
 
-    const maxItems = Math.max(1, Number(rowItemLimit || 15));
-    const mountedItemLimit = Number(mountedRowItemCounts?.get?.(rowKey) || 0);
-    const trailingFocusBuffer = Math.max(
-      4,
-      Number(MODERN_HOME_CONSTANTS?.trackPaginationLoadAheadItems || 4) * 2
-    );
-    const focusedItemLimit =
-      focusedRowKey === rowKey && Number.isFinite(focusedItemIndex) && focusedItemIndex >= 0
-        ? Math.max(0, Number(focusedItemIndex)) + 1 + trailingFocusBuffer
-        : 0;
-    const visibleItems = isCollectionRow
-      ? rowItems
-      : rowItems.slice(0, Math.max(maxItems, mountedItemLimit, focusedItemLimit));
-    const rowTitle = isCollectionRow
-      ? String(rowData.collectionTitle || rowData.collection?.title || "Collection")
-      : formatCatalogRowTitle(
-          rowData.catalogName,
-          rowData.type,
-          showCatalogTypeSuffix && !isMediaServerResumeRow(rowData)
-        );
-    const deferRowImages =
-      typeof shouldDeferRowImages === "function"
-        ? shouldDeferRowImages(rowIndex, rowKey, focusedRowKey)
-        : false;
-    const escapedRowKey = escapeHtml(rowKey);
-    // Everything a row's markup is built from; the items themselves are
-    // covered by the identity of their array, which a refresh replaces.
-    const cacheKey = [
-      rowKey,
-      rowIndex,
-      visibleItems.length,
-      rowTitle,
-      rowData.type,
-      rowData.addonBaseUrl,
-      rowData.addonId,
-      rowData.addonName,
-      Boolean(rowData.suppressPosterText),
-      showPosterLabels,
-      preferLandscapePosters,
-      deferRowImages,
-      expandFocusedPoster && focusedRowKey === rowKey ? focusedItemIndex : -1,
-      posterSettingsKey
-    ].join("\u0000");
-    const cached = rowMarkupCache && !isCollectionRow ? rowMarkupCache.get(rowItems) : null;
-    if (cached && cached.key === cacheKey && cached.watchedTitleIds === watchedTitleIds) {
-      sectionsMarkup.push(cached.markup);
-      domSectionsMarkup.push(
-        mountedRowMarkups?.get(escapedRowKey) === cached.markup
-          ? unchangedHomeRowMarkup(escapedRowKey)
-          : cached.markup
-      );
-      rowMarkups.set(escapedRowKey, cached.markup);
-      return;
-    }
-    const cardsMarkup = visibleItems
-      .map((item, itemIndex) =>
-        createPosterCardMarkup(
-          item,
-          rowIndex,
-          itemIndex,
-          rowData.type,
-          rowData,
-          showPosterLabels,
-          "modern",
-          expandFocusedPoster && focusedRowKey === rowKey && focusedItemIndex === itemIndex,
-          preferLandscapePosters,
-          deferRowImages,
-          watchedTitleIds,
-          posterSettings
-        )
-      )
-      .join("");
-
-    const sectionMarkup = `
-      <section class="home-row home-modern-row home-row-enter" data-row-key="${escapeHtml(rowKey)}" data-row-index="${rowIndex}">
-        <div class="home-row-head">
-          <h2 class="home-row-title">${escapeHtml(rowTitle)}</h2>
-        </div>
-        <div class="home-track" data-track-row-key="${escapeHtml(rowKey)}">
-          ${cardsMarkup}
-        </div>
-      </section>
-    `;
-    sectionsMarkup.push(sectionMarkup);
+    const { escapedRowKey, markup } = renderModernCatalogRow(rowData, rowIndex, rowContext);
+    sectionsMarkup.push(markup);
     domSectionsMarkup.push(
-      mountedRowMarkups?.get(escapedRowKey) === sectionMarkup
+      mountedRowMarkups?.get(escapedRowKey) === markup
         ? unchangedHomeRowMarkup(escapedRowKey)
-        : sectionMarkup
+        : markup
     );
-    rowMarkups.set(escapedRowKey, sectionMarkup);
-    if (rowMarkupCache && !isCollectionRow) {
-      rowMarkupCache.set(rowItems, { key: cacheKey, watchedTitleIds, markup: sectionMarkup });
-    }
+    rowMarkups.set(escapedRowKey, markup);
   });
 
   const stageMarkup = (catalogSections) => `
@@ -266,39 +311,11 @@ export function renderModernHomeLayout({
   return {
     catalogSeeAllMap,
     rowMarkups,
+    rowContext,
     markup: beforeCatalogs + sectionsMarkup.join("") + afterCatalogs,
     // Same page with the rows already mounted left out, for the in-place update.
     domMarkup: beforeCatalogs + domSectionsMarkup.join("") + afterCatalogs
   };
-}
-
-export function buildModernNavigationRows(container) {
-  const rows = [];
-  const continueTracks = Array.from(
-    container?.querySelectorAll(".home-row-continue .home-track") || []
-  );
-  continueTracks.forEach((continueTrack) => {
-    const continueNodes = Array.from(
-      continueTrack.querySelectorAll(".home-content-card.focusable")
-    );
-    if (continueNodes.length) {
-      rows.push(continueNodes);
-    }
-  });
-
-  const rowSections = Array.from(container?.querySelectorAll(".home-modern-row") || []);
-  rowSections.forEach((section) => {
-    const track = section.querySelector(".home-track");
-    if (!track) {
-      return;
-    }
-    const cards = Array.from(track.querySelectorAll(".home-content-card.focusable"));
-    if (cards.length) {
-      rows.push(cards);
-    }
-  });
-
-  return rows;
 }
 
 export function buildModernRowKey(rowData = {}) {
@@ -336,15 +353,16 @@ function renderModernHeroMarkup({
   const primaryRightParts = display.trailingMeta.map(
     (token) => `<span>${escapeHtml(token)}</span>`
   );
-  if (display.showImdbPrimary) {
-    primaryRightParts.push(`
+  // Android draws no divider before the IMDb rating in this row.
+  const primaryImdb = display.showImdbPrimary
+    ? `
       <span class="home-hero-imdb">
         <img src="assets/icons/imdb_logo_2016.svg" alt="IMDb" />
         <span>${escapeHtml(display.imdbText)}</span>
       </span>
-    `);
-  }
-  const hasPrimaryRight = primaryRightParts.length > 0;
+    `
+    : "";
+  const hasPrimaryRight = primaryRightParts.length > 0 || Boolean(primaryImdb);
   const secondaryParts = [];
   if (display.secondaryHighlightText) {
     secondaryParts.push(
@@ -396,13 +414,13 @@ function renderModernHeroMarkup({
             <div class="home-modern-hero-meta-group home-modern-hero-meta-group-leading">
               ${primaryLeft}
             </div>
-            ${primaryLeft && hasPrimaryRight ? '<span class="home-hero-dot">•</span>' : ""}
+            ${primaryLeft && hasPrimaryRight ? '<span class="home-hero-dot"></span>' : ""}
             <div class="home-modern-hero-meta-group home-modern-hero-meta-group-trailing">
-              ${primaryRightParts.join('<span class="home-hero-dot">•</span>')}
+              ${primaryRightParts.join('<span class="home-hero-dot"></span>')}${primaryImdb}
             </div>
           </div>
           <div class="home-modern-hero-secondary${display.secondaryHighlightText || display.badges.length || display.showImdbSecondary || display.languageText || display.mdbListMarkup ? "" : " is-empty"}">
-            ${secondaryParts.join('<span class="home-hero-dot">•</span>')}
+            ${secondaryParts.join('<span class="home-hero-dot"></span>')}
           </div>
           <p class="home-hero-description${display.description ? "" : " is-empty"}">${escapeHtml(display.description)}</p>
         </div>

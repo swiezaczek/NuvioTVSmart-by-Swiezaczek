@@ -1,4 +1,3 @@
-import { renderBrandWordmarkImage } from "./brandWordmark.js";
 import { isModernTvProfile } from "../../platform/tvPerformancePolicy.js";
 import {
   getTvArtworkPixelRatio,
@@ -42,9 +41,13 @@ export function syncLoadingIndicatorPalette(palette) {
 // Home mounts a large DOM and lays it out in one long task, and a player seek
 // keeps the main thread busy too, so an animation that repaints stroke-dash
 // data stalls exactly when the loader is visible.
-// The same Android frames are pre-rendered into a strip and scrolled with a
+// The same Android frames are pre-rendered into a sheet and scrolled with a
 // transform, which the compositor keeps running through that task.
 const LOADER_SPRITE_SIZE = 96;
+// Rows of 12 keep the sheet narrower than the screen: Tizen 4 draws only the
+// first 1920px of a wider one, stretched over its whole width.
+// components-06.css moves over the same grid.
+const LOADER_SPRITE_COLUMNS = 12;
 const LOADER_SPRITE_HOSTS = ["home-loading-spinner", "player-buffering-ring"];
 const LOADER_SPRITE_HOST_SELECTOR = LOADER_SPRITE_HOSTS.map((name) => `.${name}`).join(", ");
 // Modern TVs get a 60 fps strip; constrained and legacy TVs get half the
@@ -79,9 +82,11 @@ function drawLoaderSprite(colors, frames) {
   const size = LOADER_SPRITE_SIZE;
   const ratio = getTvArtworkPixelRatio();
   const canvas = document.createElement("canvas");
-  canvas.width = size * frames * ratio;
-  canvas.height = size * ratio;
-  const context = canvas.getContext("2d");
+  canvas.width = size * LOADER_SPRITE_COLUMNS * ratio;
+  canvas.height = size * (frames / LOADER_SPRITE_COLUMNS) * ratio;
+  // The strip is drawn once and read straight back by toBlob. Keep it in CPU
+  // memory: reading a large GPU canvas back blocked VIDAA for 21 s.
+  const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context || typeof canvas.toBlob !== "function") return Promise.resolve(null);
   context.scale(ratio, ratio);
   context.lineCap = "round";
@@ -100,7 +105,10 @@ function drawLoaderSprite(colors, frames) {
     const startAngle = -90 + (frame / 60) * 363 + start * 3.6;
     const sweep = (end - start) * 3.6;
     context.save();
-    context.translate(index * size, 0);
+    context.translate(
+      (index % LOADER_SPRITE_COLUMNS) * size,
+      Math.floor(index / LOADER_SPRITE_COLUMNS) * size
+    );
     context.beginPath();
     context.arc(
       center,
@@ -199,16 +207,6 @@ function escapeAttribute(value = "") {
     .replace(/>/g, "&gt;");
 }
 
-export function renderLogoLoadingMarkup(options = {}) {
-  const className = String(options?.className || "").trim();
-  const label = String(options?.label || "Loading").trim() || "Loading";
-  return `
-    <div class="app-loading-screen${className ? ` ${escapeAttribute(className)}` : ""}" aria-label="${escapeAttribute(label)}">
-      ${renderBrandWordmarkImage({ className: "app-loading-logo" })}
-    </div>
-  `;
-}
-
 export function renderLoadingIndicator(options = {}) {
   const className = String(options?.className || "").trim();
   const label = String(options?.label || "").trim();
@@ -233,14 +231,4 @@ export function renderLoadingIndicator(options = {}) {
       </svg>
     </span>
   `;
-}
-
-export function createLoadingIndicator(text = "Loading...") {
-  const node = document.createElement("div");
-  node.className = "card";
-  node.innerHTML = `
-    ${renderLoadingIndicator({ label: text })}
-    <p>${text}</p>
-  `;
-  return node;
 }

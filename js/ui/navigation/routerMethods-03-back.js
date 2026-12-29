@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import { requestAppExit } from "./appExit.js";
 import * as internals from "./router.js";
 
@@ -41,7 +40,7 @@ function notifyRouteChanged() {
 }
 
 export function createRouterMethods03() {
-  const { Platform, getStackEntryRoute, getStackEntryParams } = internals;
+  const { getStackEntryRoute, getStackEntryParams } = internals;
 
   return {
     cancelPendingHistoryBackFallback() {
@@ -165,7 +164,7 @@ export function createRouterMethods03() {
             window?.history &&
             typeof window.history.replaceState === "function"
           ) {
-            window.history.replaceState({ route: "home", params: {}, previousRoute }, "");
+            window.history.replaceState({ route: "home", params: {}, previousRoute, stackDepth: 0 }, "");
           }
           this.persistWebOsResumeRoute("home", {});
           return;
@@ -220,7 +219,10 @@ export function createRouterMethods03() {
         window?.history &&
         typeof window.history.replaceState === "function"
       ) {
-        window.history.replaceState({ route: this.current, params: this.currentParams, previousRoute: fromRoute || null }, "");
+        window.history.replaceState(
+          { route: this.current, params: this.currentParams, previousRoute: fromRoute || null, stackDepth: this.stack.length },
+          ""
+        );
       }
       this.persistWebOsResumeRoute(this.current, this.currentParams);
     },

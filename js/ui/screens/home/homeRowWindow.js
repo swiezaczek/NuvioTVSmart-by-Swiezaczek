@@ -17,6 +17,8 @@ export const HOME_ROW_IMMEDIATE_AHEAD = 2;
 // = 8 rows), drive parking via O(1) index windowing instead of observing every
 // row in IntersectionObserver on every scroll frame.
 const INDEX_WINDOW_MIN_SECTIONS = HOME_ROW_WINDOW_BEHIND + 1 + HOME_ROW_WINDOW_AHEAD + 1;
+// Search results scroll .search-content (Android: LazyColumn).
+export const SEARCH_ROW_WINDOW_SELECTOR = ".search-results-row";
 // 150% of the rows viewport on each side keeps about two rows mounted ahead so
 // vertical D-pad moves rarely force synchronous ensureReady()/refresh() rebuilds.
 const DEFAULT_ROOT_MARGIN = "150% 0px";
@@ -130,6 +132,13 @@ function measureSectionHeight(section, entry = null) {
   return Number(section?.getBoundingClientRect?.().height || section?.offsetHeight || 0);
 }
 
+// Before Chromium 58 (Tizen 4, webOS 4) an observer stays silent about a row
+// that starts outside the margin. isIntersecting arrived in the same version.
+function skipsInitialOutsideEntries(scope) {
+  const prototype = scope.IntersectionObserverEntry?.prototype;
+  return Boolean(prototype) && !("isIntersecting" in prototype);
+}
+
 export function createHomeRowWindow({
   root,
   rootMargin = DEFAULT_ROOT_MARGIN,
@@ -145,6 +154,7 @@ export function createHomeRowWindow({
   const pendingParkSet = new Set();
   const pendingUnparkSet = new Set();
   const unparkedOutsideWindow = new Set();
+  const unreported = new Set();
   let indexWindowActive = false;
   let focusedSection = null;
   let activeWindowStart = -1;
@@ -329,7 +339,10 @@ export function createHomeRowWindow({
     const leaving = [];
     const entering = [];
     entries.forEach((entry) => {
-      const visible = Boolean(entry.isIntersecting || entry.intersectionRatio > 0);
+      // A row touching the margin has ratio 0 but a non-empty intersection width.
+      const visible = Boolean(
+        entry.isIntersecting || entry.intersectionRatio > 0 || entry.intersectionRect?.width > 0
+      );
       if (visible) {
         entering.push(entry.target);
       } else {
@@ -410,6 +423,7 @@ export function createHomeRowWindow({
     if (!entries?.length) {
       return;
     }
+    entries.forEach((entry) => unreported.delete(entry?.target));
     if (shouldDeferEntries()) {
       entries.forEach((entry) => {
         if (entry?.target) {
@@ -433,10 +447,34 @@ export function createHomeRowWindow({
     applyEntries(entries);
   };
 
+  const watch = (sections) => {
+    sections.forEach((section) => observer.observe(section));
+    if (!sections.length || !skipsInitialOutsideEntries(scope)) {
+      return;
+    }
+    sections.forEach((section) => unreported.add(section));
+    const current = observer;
+    // The frame after observe() computes the intersections; the rows it did not
+    // report are outside the margin.
+    scope.requestAnimationFrame(() => {
+      scheduleTimer(() => {
+        if (observer !== current) {
+          return;
+        }
+        onEntries(current.takeRecords());
+        onEntries(
+          sections
+            .filter((section) => unreported.has(section))
+            .map((target) => ({ target, isIntersecting: false }))
+        );
+      }, 0);
+    });
+  };
+
   const connect = () => {
     attachKeyListener();
     observer = new scope.IntersectionObserver(onEntries, { root: root || null, rootMargin });
-    observed.forEach((section) => observer.observe(section));
+    watch(Array.from(observed));
   };
 
   const resolveSection = (sectionOrNode) => {
@@ -810,16 +848,16 @@ export function createHomeRowWindow({
         if (!next.has(section)) {
           observer.unobserve(section);
           observed.delete(section);
+          unreported.delete(section);
           deferredEntries.delete(section);
         }
       });
-      next.forEach((section) => {
-        if (!observed.has(section)) {
-          primeSectionTracks(section);
-          observed.add(section);
-          observer.observe(section);
-        }
+      const added = Array.from(next).filter((section) => !observed.has(section));
+      added.forEach((section) => {
+        primeSectionTracks(section);
+        observed.add(section);
       });
+      watch(added);
     },
     // O(1) index-driven sliding window [focusedIdx - 3, focusedIdx + 4].
     focusSection,
@@ -940,6 +978,7 @@ export function createHomeRowWindow({
       observedList = [];
       observedIndex.clear();
       observedByRowKey.clear();
+      unreported.clear();
       focusedSection = null;
       activeWindowStart = -1;
       activeWindowEnd = -1;

@@ -1,5 +1,6 @@
-import { customPosterForItem, posterFallbackAttributes } from "../../../core/poster/customPoster.js";
-/* eslint-disable no-unused-vars */
+import { posterFallbackAttributes } from "../../../core/poster/customPoster.js";
+import { fitPosterGridColumns, posterGridArtwork, posterGridStyleFromLayout, renderPosterGridLogo } from "../../components/posterGrid.js";
+import { contentTextDirection } from "../../../core/util/contentTextDirection.js";
 import * as internals from "./catalogSeeAllScreen.js";
 
 export function createCatalogSeeAllScreenMethods02() {
@@ -17,12 +18,11 @@ export function createCatalogSeeAllScreenMethods02() {
     escapeHtml,
     escapeSelectorValue,
     t,
-    extractReleaseYear,
     setContainerScrollTop,
     scrollNodeIntoContainerView
   } = internals;
 
-  const methods = {
+  return {
     handleGridDpad(event) {
       const code = Number(event?.keyCode || 0);
       const direction = code === 38 ? "up" : code === 40 ? "down" : code === 37 ? "left" : code === 39 ? "right" : null;
@@ -91,8 +91,7 @@ export function createCatalogSeeAllScreenMethods02() {
       if (scrollMode !== "none") {
         scrollNodeIntoContainerView(target, shell, {
           center: scrollMode === "center",
-          padding: 20,
-          behavior: "auto"
+          padding: 20
         });
       }
       this.lastFocusedKey = target.dataset.focusKey || this.lastFocusedKey;
@@ -181,9 +180,7 @@ export function createCatalogSeeAllScreenMethods02() {
             this.posterOptionsFocusKey = "";
             this.pendingRestoreFocus = true;
             this.preserveViewportOnNextRender = true;
-            if (!this.appendRenderedCatalogItems({ forceRestoreFocus: true })) {
-              this.render();
-            }
+            this.render();
           },
           onChanged: () => {
             void this.refreshWatchedTitleIds(this.items).then(() => {
@@ -212,8 +209,6 @@ export function createCatalogSeeAllScreenMethods02() {
       if (!node) {
         return false;
       }
-      this.savedScrollTop = this.container?.querySelector(".seeall-shell")?.scrollTop || this.savedScrollTop || 0;
-      this.lastFocusedKey = String(node.dataset.focusKey || this.lastFocusedKey || "");
       Router.navigate("detail", {
         itemId: node.dataset.itemId,
         itemType: node.dataset.itemType || "movie",
@@ -227,38 +222,44 @@ export function createCatalogSeeAllScreenMethods02() {
       });
       return true;
     },
-    getCatalogRenderItems() {
+    renderCatalogCards(startIndex = 0) {
+      const descriptor = this.params || {};
       // Keep large paged catalogs windowed on constrained TVs. The window
       // expands as focus approaches its end, while original item indices stay stable.
       const allItems = Array.isArray(this.items) ? this.items : [];
       const currentRenderLimit = Number(this.renderedItemsLimit);
       const renderLimit = Number.isFinite(currentRenderLimit) ? Math.max(48, currentRenderLimit) : 48;
-      return allItems.length > 48 && this.hasMore && ScreenUtils.shouldSkipRouteEnter(this)
-        ? allItems.slice(0, Math.min(allItems.length, renderLimit))
-        : allItems;
-    },
-    renderCatalogCard(rawItem, index, descriptor = this.params || {}) {
-      const item = customPosterForItem(rawItem, "home");
-      return `
-              <article class="seeall-card focusable"
+      const renderItems =
+        allItems.length > 48 && this.hasMore && ScreenUtils.shouldSkipRouteEnter(this)
+          ? allItems.slice(0, Math.min(allItems.length, renderLimit))
+          : allItems;
+      return renderItems.length
+        ? renderItems
+            .slice(startIndex)
+            .map((item) => posterGridArtwork(item, "home", this.layoutPrefs))
+            .map(
+              ({ item, forced, shapeClass, image, logo, overlayTitle }, offset) => `
+              <article class="seeall-card focusable${shapeClass}"
                        data-action="openDetail"
                        data-item-id="${escapeHtml(item.id || "")}"
                         data-item-type="${escapeHtml(item.type || item.catalogType || descriptor.type || "movie")}"
                        data-item-title="${escapeHtml(item.name || "Untitled")}"
                         data-poster-src="${escapeHtml(item.poster || "")}"
                         data-backdrop-src="${escapeHtml(item.background || item.backdrop || "")}"
+                        data-logo-src="${escapeHtml(item.logo || "")}"
                         data-addon-base-url="${escapeHtml(descriptor.addonBaseUrl || item.addonBaseUrl || "")}"
                         data-addon-id="${escapeHtml(descriptor.addonId || item.addonId || "")}"
                         data-addon-name="${escapeHtml(descriptor.addonName || item.addonName || "")}"
                         data-catalog-type="${escapeHtml(descriptor.type || item.catalogType || "")}"
-                        data-focus-key="${escapeHtml(`item:${item.id || index}`)}"
-                        data-item-index="${index}">
+                        data-focus-key="${escapeHtml(`item:${item.id || startIndex + offset}`)}"
+                        data-item-index="${startIndex + offset}">
                 <div class="seeall-card-poster-wrap">
                   ${
-                    item.poster
-                      ? `<img class="seeall-card-poster-image"${posterFallbackAttributes(item)} src="${escapeHtml(item.poster)}" alt="" loading="lazy" decoding="async" />`
+                    image
+                      ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item, forced)} src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" />`
                       : `<div class="seeall-card-poster placeholder"></div>`
                   }
+                  ${renderPosterGridLogo(escapeHtml(logo), this.layoutPrefs?.posterLabelsEnabled === false ? escapeHtml(overlayTitle) : "")}
                   ${
                     typeof renderTitleStatusBadge === "function"
                       ? renderTitleStatusBadge(item, this.watchedTitleIds)
@@ -269,16 +270,16 @@ export function createCatalogSeeAllScreenMethods02() {
                 </div>
                 ${
                   this.layoutPrefs?.posterLabelsEnabled !== false
-                    ? `
-                  <div class="seeall-card-title">${escapeHtml(item.name || "Untitled")}</div>
-                  <div class="seeall-card-year">${escapeHtml(extractReleaseYear(item))}</div>
-                `
+                    ? `<div class="seeall-card-title" dir="${contentTextDirection(item.name)}">${escapeHtml(item.name || "Untitled")}</div>`
                     : ""
                 }
               </article>
-            `;
+            `
+            )
+            .join("")
+        : `<div class="seeall-empty">${escapeHtml(t("catalog_see_all_empty_title", {}, "No items available"))}</div>`;
     },
-    renderCatalogLoadingMarkup() {
+    renderLoadingMarkup() {
       return this.loading
         ? `
               <div class="seeall-loading">
@@ -288,85 +289,29 @@ export function createCatalogSeeAllScreenMethods02() {
             `
         : "";
     },
-    syncLoadingFooter() {
-      const shell = this.container?.querySelector?.(".seeall-shell");
-      if (!shell) {
-        return;
-      }
-      const existing = shell.querySelector(".seeall-loading");
-      if (this.loading) {
-        if (!existing) {
-          shell.insertAdjacentHTML("beforeend", this.renderCatalogLoadingMarkup());
-        }
-      } else if (existing) {
-        existing.remove();
-      }
-    },
-    appendRenderedCatalogItems({ forceRestoreFocus = false } = {}) {
-      const shell = this.container?.querySelector?.(".seeall-shell");
-      const grid = shell?.querySelector?.(".seeall-grid");
-      const state = this._catalogRenderedGridState;
-      const renderItems = this.getCatalogRenderItems();
-      const posterLabelsEnabled = this.layoutPrefs?.posterLabelsEnabled !== false;
-      const canAppend = Boolean(
-        shell &&
-        grid &&
-        state &&
-        state.gridNode === grid &&
-        state.loadToken === this.loadToken &&
-        state.posterLabelsEnabled === posterLabelsEnabled &&
-        state.renderedCount > 0 &&
-        grid.children.length === state.renderedCount &&
-        renderItems.length >= state.renderedCount &&
-        renderItems[0] === state.firstItem &&
-        renderItems[state.renderedCount - 1] === state.lastItem
-      );
-      if (!canAppend) {
+    // Like Android's keyed LazyVerticalGrid: more items never recreate the cards
+    // already shown, so the cost of a page does not grow with the catalog.
+    appendRenderedCards() {
+      const grid = this.container?.querySelector(".seeall-grid");
+      const renderedCount = grid?.querySelectorAll(".seeall-card").length || 0;
+      if (!renderedCount) {
         return false;
       }
-
-      const previousCount = state.renderedCount;
-      if (renderItems.length > previousCount) {
-        const descriptor = this.params || {};
-        const appendedMarkup = renderItems
-          .slice(previousCount)
-          .map((item, offset) => this.renderCatalogCard(item, previousCount + offset, descriptor))
-          .join("");
-        grid.insertAdjacentHTML("beforeend", appendedMarkup);
-        const appendedNodes = Array.from(grid.children).slice(previousCount);
-        state.renderedCount = renderItems.length;
-        state.lastItem = renderItems[renderItems.length - 1];
-        this.bindCardEvents(appendedNodes);
-        ScreenUtils.indexFocusables(this.container);
-        this.buildNavigationModel();
-      }
-
-      this.syncLoadingFooter();
-
-      if (this.pendingRestoreFocus) {
-        const preserveViewport = Boolean(this.preserveViewportOnNextRender);
-        const scrollMode = preserveViewport ? "none" : "center";
-        this.pendingRestoreFocus = false;
-        this.preserveViewportOnNextRender = false;
-        if (forceRestoreFocus || !preserveViewport || !grid.querySelector(".seeall-card.focusable.focused")) {
-          this.restoreFocusedCard({ scrollMode });
-        }
-      }
+      this.pendingRestoreFocus = false;
+      this.preserveViewportOnNextRender = false;
+      grid.insertAdjacentHTML("beforeend", this.renderCatalogCards(renderedCount));
+      this.container.querySelector(".seeall-loading-mount").innerHTML = this.renderLoadingMarkup();
+      ScreenUtils.indexFocusables(this.container);
+      this.buildNavigationModel();
+      this.bindCardEvents();
       return true;
     },
     render() {
-      this.invalidateNavRowCache?.();
       const descriptor = this.params || {};
       const title = descriptor.catalogName || "Catalog";
-      const renderItems =
-        typeof this.getCatalogRenderItems === "function" ? this.getCatalogRenderItems() : methods.getCatalogRenderItems.call(this);
-      const renderCard = typeof this.renderCatalogCard === "function" ? this.renderCatalogCard : methods.renderCatalogCard;
-      const cards = renderItems.length
-        ? renderItems.map((item, index) => renderCard.call(this, item, index, descriptor)).join("")
-        : `<div class="seeall-empty">${escapeHtml(t("catalog_see_all_empty_title", {}, "No items available"))}</div>`;
 
       this.container.innerHTML = `
-          <div class="seeall-shell">
+          <div class="seeall-shell" style="${posterGridStyleFromLayout(this.layoutPrefs)}">
             <header class="seeall-header">
               <h2 class="seeall-title">${escapeHtml(title)}</h2>
               ${
@@ -375,30 +320,14 @@ export function createCatalogSeeAllScreenMethods02() {
                   : ""
               }
             </header>
-            <section class="seeall-grid">
-              ${cards}
+            <section class="seeall-grid${this.layoutPrefs?.modernLandscapePostersEnabled ? " seeall-grid-landscape" : ""}">
+              ${this.renderCatalogCards()}
             </section>
-            ${
-              typeof this.renderCatalogLoadingMarkup === "function"
-                ? this.renderCatalogLoadingMarkup()
-                : methods.renderCatalogLoadingMarkup.call(this)
-            }
+            <div class="seeall-loading-mount">${this.renderLoadingMarkup()}</div>
           </div>
         `;
 
-      const mountedGrid = this.container?.querySelector?.(".seeall-grid") || null;
-      this._catalogRenderedGridState =
-        mountedGrid && renderItems.length > 0
-          ? {
-              gridNode: mountedGrid,
-              loadToken: this.loadToken,
-              posterLabelsEnabled: this.layoutPrefs?.posterLabelsEnabled !== false,
-              renderedCount: renderItems.length,
-              firstItem: renderItems[0],
-              lastItem: renderItems[renderItems.length - 1]
-            }
-          : null;
-
+      fitPosterGridColumns(this.container.querySelector(".seeall-grid"));
       ScreenUtils.indexFocusables(this.container);
       this.buildNavigationModel();
       this.bindCardEvents();
@@ -412,9 +341,8 @@ export function createCatalogSeeAllScreenMethods02() {
       }
       ScreenUtils.setInitialFocus(this.container);
     },
-    bindCardEvents(nodes = null) {
-      const cardNodes = nodes || this.container?.querySelectorAll(".seeall-card.focusable") || [];
-      cardNodes.forEach((node) => {
+    bindCardEvents() {
+      this.container?.querySelectorAll(".seeall-card.focusable").forEach((node) => {
         if (node.__boundFocusHandlers) return;
         node.__boundFocusHandlers = true;
         node.addEventListener("focus", () => {
@@ -426,13 +354,20 @@ export function createCatalogSeeAllScreenMethods02() {
         });
       });
     },
-    bindShellEvents() {
-      if (typeof window !== "undefined" && typeof window.addEventListener === "function" && !this._catalogResizeHandler) {
-        this._catalogResizeHandler = () => {
-          this.invalidateNavRowCache?.();
-        };
-        window.addEventListener("resize", this._catalogResizeHandler, { passive: true });
+    showMoreNearEnd() {
+      const getShell = () => this.container?.querySelector(".seeall-shell") || null;
+      if (
+        this.shouldAutoLoadMoreFromScroll(getShell()) &&
+        this.maybeExpandRenderedItems(this.renderedItemsLimit - 1) &&
+        !this.appendRenderedCards()
+      ) {
+        this.render();
       }
+      if (this.shouldAutoLoadMoreFromScroll(getShell())) {
+        this.loadNextPage({ preserveViewport: true });
+      }
+    },
+    bindShellEvents() {
       const shell = this.container?.querySelector(".seeall-shell") || null;
       if (!shell || shell.__catalogSeeAllShellBound) {
         return;
@@ -442,21 +377,10 @@ export function createCatalogSeeAllScreenMethods02() {
         "scroll",
         () => {
           this.savedScrollTop = Number(shell.scrollTop || 0);
-          if (this.shouldAutoLoadMoreFromScroll(shell)) {
-            if (this.maybeExpandRenderedItems(this.renderedItemsLimit - 1)) {
-              if (!this.appendRenderedCatalogItems()) {
-                this.render();
-              }
-            }
-          }
-          const currentShell = this.container?.querySelector(".seeall-shell") || null;
-          if (this.shouldAutoLoadMoreFromScroll(currentShell)) {
-            this.loadNextPage({ preserveViewport: true });
-          }
+          this.showMoreNearEnd();
         },
         { passive: true }
       );
     }
   };
-  return methods;
 }

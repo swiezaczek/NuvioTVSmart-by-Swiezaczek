@@ -270,6 +270,7 @@ test("collapseFocusedPoster does zero querySelectorAll when idle and avoids sync
     },
     isPerformanceConstrained: () => false,
     isModernPosterNode: () => true,
+    isExpandablePosterNode: () => true,
     hydrateFocusedPosterAssets: () => {},
     revealExpandedPosterTrailingEdge: () => {},
     scheduleTrailerLayerCleanup: () => {},
@@ -856,6 +857,7 @@ test("handleHomeDpad skips isNodeWithinMainViewport when unchanged, track scroll
     await readFile(new URL("./homeScreenMethods-19-handle-home-dpad.js", import.meta.url), "utf8")
   );
   const ctx19 = vm.createContext({
+    catalogRequiredExtraDefaults: () => ({}),
     console,
     setTimeout,
     clearTimeout,
@@ -954,6 +956,7 @@ test("handleHomeDpad skips isNodeWithinMainViewport when unchanged, track scroll
     nextContinueWatchingReleaseMs: () => null,
     getTvRuntimePerformanceProfile: () => ({ isTvRuntime: true }),
     startHomeContinueWatchingLoad: () => Promise.resolve(),
+    catalogRequiredExtraDefaults: () => ({}),
     internals: {
       Router: { getCurrent: () => "home" },
       addonRepository: {
@@ -981,6 +984,7 @@ test("handleHomeDpad skips isNodeWithinMainViewport when unchanged, track scroll
       catalogShouldShowOnHome: () => true,
       catalogSkipStep: () => 20,
       catalogSupportsExtra: () => false,
+      catalogRequiredExtraDefaults: () => ({}),
       MODERN_HOME_CONSTANTS: { verticalScrollSettlePollMs: 16 },
       CW_MAX_VISIBLE_ITEMS: 30,
       HERO_ROTATE_FIRST_DELAY_MS: 8000,

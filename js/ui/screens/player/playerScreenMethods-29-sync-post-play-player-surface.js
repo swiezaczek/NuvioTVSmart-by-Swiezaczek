@@ -1,7 +1,6 @@
 import { LiveDurationGrowth, isLivePlayback, nextLiveDurationGrowth } from "./livePlaybackUi.js";
 import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
 import { CONTROLS_HIDE_TRANSITION_MS, OVERLAY_LAYOUT_SETTLE_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 const POST_PLAY_SURFACE_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";

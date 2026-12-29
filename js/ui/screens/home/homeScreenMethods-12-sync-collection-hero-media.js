@@ -8,7 +8,9 @@ export function createHomeScreenMethods12() {
     firstNonEmpty,
     isCollectionFolderItem,
     normalizeCollectionFolderItem,
-    destroyTrailerVideoStream
+    destroyTrailerVideoStream,
+    buildHeroBackdropSources,
+    buildExpandedPosterBrandMarkup
   } = internals;
 
   return {
@@ -24,6 +26,9 @@ export function createHomeScreenMethods12() {
           this.clearTrailerLayer(heroLayer);
           this.setHeroTrailerActive(false, heroMedia);
         }
+        return;
+      }
+      if (this.endedHeroTrailerKey === playbackKey) {
         return;
       }
       const existingVideo = heroLayer.querySelector("video");
@@ -47,11 +52,32 @@ export function createHomeScreenMethods12() {
         }
       });
     },
+    // Android draws the expanded card from the enriched title, so it reuses the backdrop
+    // the hero already loaded. The card markup still holds the catalog's artwork.
+    syncExpandedPosterArtwork(node) {
+      const backdrop = node.querySelector(".home-poster-expanded-backdrop[data-src]");
+      // Android freezes the artwork of landscape cards.
+      if (this.layoutMode !== "modern" || !backdrop || node.classList.contains("is-landscape")) {
+        return;
+      }
+      const item = this.getNodeHeroSource(node);
+      if (!item?.heroMetaEnriched) {
+        return;
+      }
+      if (!node.classList.contains("has-landscape-artwork")) {
+        backdrop.dataset.src = buildHeroBackdropSources(item)[0] || backdrop.dataset.src;
+      }
+      const logo = node.querySelector(".home-poster-expanded-logo");
+      if (item.logo && item.logo !== logo?.dataset.src) {
+        node.querySelector(".home-poster-expanded-brand").innerHTML = buildExpandedPosterBrandMarkup(item);
+      }
+    },
     hydrateFocusedPosterAssets(node, { defer = false } = {}) {
       if (!this.isExpandablePosterNode(node)) {
         return;
       }
       const hydrate = () => {
+        this.syncExpandedPosterArtwork(node);
         const backdrop = node.querySelector(".home-poster-expanded-backdrop");
         if (backdrop?.tagName === "IMG") {
           const src = String(backdrop.dataset.src || backdrop.getAttribute("src") || "").trim();
@@ -86,6 +112,12 @@ export function createHomeScreenMethods12() {
                 () => {
                   if (node.isConnected) {
                     node.classList.remove("is-expanded-backdrop-ready");
+                  }
+                  // Android retries failed expanded artwork with the original poster.
+                  const posterSrc = node.querySelector("img.content-poster")?.getAttribute("src");
+                  if (posterSrc && posterSrc !== backdrop.getAttribute("src")) {
+                    backdrop.setAttribute("src", posterSrc);
+                    return;
                   }
                   backdrop.dataset.loadState = "error";
                   backdrop.dataset.loadBound = "false";
@@ -422,11 +454,13 @@ export function createHomeScreenMethods12() {
         cleanup();
       };
       cleanupState.timeoutId = setTimeout(attemptCleanup, getTrailerCleanupDelayMs(getTvRuntimePerformanceProfile()));
+
       this.homeTrailerLayerCleanupTimers.set(container, cleanupState);
     },
     refreshPendingHomeTrailerCleanup() {
+      this.homeTrailerFocusMovedAt = performance.now();
       const layers = this.getHomeTrailerLayers(".home-poster-trailer-layer, .home-hero-trailer-layer");
-      // A YouTube iframe that has not shown a frame yet is pure boot work on the
+      // A YouTube iframe that is still loading its player is pure boot work on the
       // app's thread: 2.4 s of long tasks on a 2025 OLED, far more on slow sets.
       // Once the user moves on nothing visible is lost by dropping it, on any TV.
       // Likewise, direct <video> (DASH/HLS/MP4) layers are never reused and tie up
@@ -456,6 +490,13 @@ export function createHomeScreenMethods12() {
           return;
         }
         frame.dataset.trailerBootDrop = "true";
+        // Once the player has started, the boot work is spent and removing the
+        // iframe is the long task: pause it and leave it to the cleanup below,
+        // or the row freezes before its slide paints a frame (#2525).
+        if (frame.dataset.trailerPlayerReady === "true") {
+          this.scheduleTrailerLayerCleanup(layer);
+          return;
+        }
         // After the focus frame, not inside the key handler.
         setTimeout(() => {
           if (frame.isConnected !== false && layer.querySelector("iframe") === frame && frame.dataset.trailerRevealed !== "true") {
@@ -482,6 +523,23 @@ export function createHomeScreenMethods12() {
       const layers = this.getHomeTrailerLayers(".home-poster-trailer-layer, .home-hero-trailer-layer");
       layers?.forEach((layer) => this.clearTrailerLayer(layer));
       this.mountedHomeTrailerLayers?.clear();
+      this.endedHeroTrailerKey = "";
+    },
+    // Android stopHeroTrailer: Back ends a fullscreen hero trailer, which then stays off until focus moves.
+    stopFullscreenHeroTrailer() {
+      const heroLayer = this.container?.querySelector(".home-modern-fullscreen-backdrop .home-hero-trailer-layer.is-active");
+      if (!heroLayer) {
+        this.endedHeroTrailerKey = "";
+        return false;
+      }
+      this.endedHeroTrailerKey = this.heroTrailerPlaybackState?.key || this.collectionHeroMediaKey || "";
+      this.heroTrailerPlaybackState = null;
+      this.collectionHeroMediaKey = "";
+      this.homeTrailerHandoff = null;
+      this.cancelFocusedPosterFlow();
+      this.scheduleTrailerLayerCleanup(heroLayer);
+      this.setHeroTrailerActive(false);
+      return true;
     },
     setHeroTrailerActive(active = false, heroMedia = null) {
       const isActive = Boolean(active);

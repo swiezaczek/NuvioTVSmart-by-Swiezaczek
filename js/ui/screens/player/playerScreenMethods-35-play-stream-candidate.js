@@ -3,8 +3,8 @@ import { WatchProgressStore } from "../../../data/local/watchProgressStore.js";
 import { MediaServerRepository, canResolveMediaServerStream } from "../../../data/mediaserver/mediaServerRepository.js";
 import { StreamLinkCacheStore } from "../../../data/local/streamLinkCacheStore.js";
 import { findSourceRefreshCandidate, hasLikelyExpiringPlaybackCredentials } from "../../../core/player/playbackUrlCredentials.js";
+import { findExpiringLink } from "../../../core/streams/expiringLinks.js";
 import { isSourceFallbackActive, nextSourceFallbackCandidate, sourceFallbackKey } from "../../../core/player/sourceFallback.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { UsenetStartupDiagnostics } from "../../../core/usenet/usenetStartupDiagnostics.js";
 
@@ -30,6 +30,7 @@ export function createPlayerScreenMethods35() {
     mergeStreamItems,
     PlayerSettingsStore,
     PlayerController,
+    Environment,
     addonRepository
   } = internals;
 
@@ -239,6 +240,7 @@ export function createPlayerScreenMethods35() {
             }
             return;
           }
+          if (result.status === "superseded") return;
           if (result.status === "success" && result.stream?.url) {
             targetUrl = result.stream.url;
             Object.assign(streamCandidate, {
@@ -355,7 +357,7 @@ export function createPlayerScreenMethods35() {
         return false;
       }
       const fromLinkCache = Boolean(this.linkCacheSourceUrl) && failedUrl === this.linkCacheSourceUrl;
-      if (!fromLinkCache && !hasLikelyExpiringPlaybackCredentials(failedUrl)) {
+      if (!fromLinkCache && !hasLikelyExpiringPlaybackCredentials(failedUrl) && !findExpiringLink(failedUrl)) {
         return false;
       }
       if (failedUrl === this.linkRefreshAttemptedUrl) {
@@ -475,7 +477,15 @@ export function createPlayerScreenMethods35() {
      * frame within the configured time counts as failed and falls back. The last source
      * allowed keeps loading, as it would without the fallback.
      */
-    scheduleSourceStartupTimeout(targetUrl = this.activePlaybackUrl) {
+    scheduleSourceStartupTimeout(targetUrlOrOptions = this.activePlaybackUrl, { opened = false } = {}) {
+      const targetUrl =
+        targetUrlOrOptions && typeof targetUrlOrOptions === "object"
+          ? this.activePlaybackUrl
+          : targetUrlOrOptions;
+      this.sourceStartupOpened =
+        targetUrlOrOptions && typeof targetUrlOrOptions === "object"
+          ? Boolean(targetUrlOrOptions.opened)
+          : opened;
       clearTimeout(this.sourceStartupTimeoutTimer);
       this.sourceStartupTimeoutTimer = null;
       const settings = PlayerSettingsStore.get();
@@ -499,6 +509,10 @@ export function createPlayerScreenMethods35() {
         ) {
           return;
         }
+        // A paused video shows no first frame, whatever the source does. PLAY starts the wait again.
+        if (this.paused && this.getPlaybackControlPaused()) {
+          return;
+        }
         if (this.sourceFallbackAttempts >= Number(settings.streamAutoPlayFallbackMaxSources || 0)) {
           return;
         }
@@ -507,6 +521,25 @@ export function createPlayerScreenMethods35() {
           console.warn(`Source showed no first frame in ${seconds}s, falling back`);
         }
       }, seconds * 1000);
+    },
+    /**
+     * On Vega the player reports "waiting" once the file is open and its media starts to load.
+     * Opening alone can take most of the configured time there, so a source that got this far
+     * has it once more. A source that never opens still falls back on time.
+     */
+    restartSourceStartupOnceOpened() {
+      if (Environment.isVega() && this.sourceStartupTimeoutTimer && !this.sourceStartupOpened && !this.hasPresentedPlaybackFrame) {
+        this.scheduleSourceStartupTimeout({ opened: true });
+      }
+    },
+    /** PLAY during loading gives the source its full time again, on both startup timers. */
+    restartStartupWaitOnPlay() {
+      if (this.hasPresentedPlaybackFrame) {
+        return;
+      }
+      this.webOsNativeStartupLoadingExtended = false;
+      this.scheduleSourceStartupTimeout?.();
+      this.schedulePlaybackStallGuard?.();
     },
     /**
      * Android tryFallbackToNextSourceAfterError: when the auto-selected source fails before
@@ -641,25 +674,6 @@ export function createPlayerScreenMethods35() {
         this.showStartupError(String(message || "").trim() ? `${exhausted}\n${message}` : exhausted, errorOptions);
       })();
       return true;
-    },
-    async switchStream(direction) {
-      if (!this.streamCandidates.length) {
-        return;
-      }
-
-      this.currentStreamIndex += direction;
-      if (this.currentStreamIndex >= this.streamCandidates.length) {
-        this.currentStreamIndex = 0;
-      }
-      if (this.currentStreamIndex < 0) {
-        this.currentStreamIndex = this.streamCandidates.length - 1;
-      }
-
-      const selected = this.streamCandidates[this.currentStreamIndex];
-      if (!selected) {
-        return;
-      }
-      await this.playStreamCandidate(selected, { preservePlaybackState: true });
     },
     markPlaybackSourceFailed(url = this.activePlaybackUrl, streamCandidate = this.getCurrentStreamCandidate()) {
       const normalizedUrl = String(url || "").trim();

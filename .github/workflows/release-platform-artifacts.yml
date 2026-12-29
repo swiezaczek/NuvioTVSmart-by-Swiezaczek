@@ -105,6 +105,19 @@ jobs:
           PACKAGE_NAME: ${{ steps.package.outputs.package_name }}
         run: gh release upload "$TAG_NAME" "$PACKAGE_NAME" --clobber
 
+      # Full HD and HD sets draw apps on a 1280x720 plane and do not scale a
+      # 1920x1080 package. Uploaded last, under a name that sorts after the
+      # default one: older installers take the first .ipk of the release.
+      - name: Package and upload the Full HD webOS IPK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.resolve-release-payload.outputs.tag }}
+        run: |
+          node ./scripts/package-webos.mjs --resolution=1280x720
+          PACKAGE_NAME="NuvioTV-webOS-FullHD-${TAG_NAME}.ipk"
+          mv space.nuvio.webos_*_1280x720_all.ipk "$PACKAGE_NAME"
+          gh release upload "$TAG_NAME" "$PACKAGE_NAME" --clobber
+
   update-webos-metadata:
     if: ${{ !inputs.draft }}
     runs-on: ubuntu-latest
@@ -231,6 +244,82 @@ jobs:
         run: |
           unzip -p "$PACKAGE_NAME" update.json > "$PACKAGE_NAME.json"
           gh release upload "$TAG_NAME" "$PACKAGE_NAME.json" "$PACKAGE_NAME" --clobber
+
+  build-vidaa-release:
+    runs-on: ubuntu-latest
+    needs: resolve-release-payload
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release-payload.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Write release local properties
+        env:
+          NUVIO_LOCAL_PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
+        run: |
+          LOCAL_PROPERTIES="$NUVIO_LOCAL_PROPERTIES"
+          if [ -z "${LOCAL_PROPERTIES//[[:space:]]/}" ]; then
+            echo "::error::NUVIO_LOCAL_PROPERTIES secret is required to build release artifacts with runtime env."
+            exit 1
+          fi
+          printf '%s\n' "$LOCAL_PROPERTIES" > local.properties
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package VIDAA runtime ZIP
+        env:
+          NUVIO_REQUIRE_LOCAL_PROPERTIES: "1"
+        run: npm run package:vidaa:zip
+
+      - name: Upload VIDAA package to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.resolve-release-payload.outputs.tag }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          PACKAGE="NuvioTV-VIDAA-${VERSION}.zip"
+          if [ ! -f "$PACKAGE" ]; then
+            echo "Expected VIDAA package was not created" >&2
+            exit 1
+          fi
+          TARGET="NuvioTV-VIDAA-${TAG_NAME}.zip"
+          if [ "$PACKAGE" != "$TARGET" ]; then
+            mv "$PACKAGE" "$TARGET"
+          fi
+          gh release upload "$TAG_NAME" "$TARGET" --clobber
+
+  build-vega-release:
+    needs: resolve-release-payload
+    uses: ./.github/workflows/vega.yml
+    with:
+      tag: ${{ needs.resolve-release-payload.outputs.tag }}
+    secrets:
+      NUVIO_LOCAL_PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
+
+  upload-vega-release:
+    needs: [resolve-release-payload, build-vega-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vega-armv7
+      - name: Upload Vega package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.resolve-release-payload.outputs.tag }}
+        run: gh release upload "$TAG_NAME" "NuvioTV-Vega-armv7-$TAG_NAME.vpkg" NuvioTV-Vega-UI-*.zip --repo "$GITHUB_REPOSITORY" --clobber
 
   # The installer has its own versions and releases (NuvioMedia/NuvioTVSmart-Installer);
   # every TV release carries the latest one. sync-installer-release.yml refreshes it afterwards.

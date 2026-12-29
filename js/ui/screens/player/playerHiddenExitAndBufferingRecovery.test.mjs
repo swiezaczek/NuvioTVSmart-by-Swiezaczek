@@ -783,6 +783,30 @@ test("5b. Tizen AVPlay post-validation stall waits longer while the native sessi
     fakeTimers.runAll();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(recoverCalls, 1);
+
+    // A live channel leaves its window during the grace time (#2340).
+    recoverCalls = 0;
+    avplayState = "PLAYING";
+    internals.PlayerController.isLivePlaybackItemType = () => true;
+    makeScreen().schedulePlaybackStallGuard();
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(recoverCalls, 1, "no grace window on a live channel");
+
+    // The clock moved a little after "waiting" and then stopped for good.
+    for (const [idleMs, expected] of [
+      [15000, 1],
+      [200, 0]
+    ]) {
+      recoverCalls = 0;
+      makeScreen({
+        bufferingActive: false,
+        lastPlaybackProgressAt: Date.now() - idleMs
+      }).schedulePlaybackStallGuard();
+      fakeTimers.runAll();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(recoverCalls, expected, `last progress ${idleMs} ms ago`);
+    }
   } finally {
     console.warn = prevWarn;
   }
@@ -885,6 +909,16 @@ test("5b2. Tizen AVPlay direct playback stuck in a rebuffer loop switches to the
     );
     assert.equal(playCalls.length, 1);
 
+    // A converted file already comes from the local service (#2103).
+    controller.isPlayingTizenConvertedAudio = () => true;
+    const convertedScreen = makeScreen();
+    for (let stall = 0; stall < 4; stall += 1) {
+      convertedScreen.onWaiting();
+      convertedScreen.bufferingActive = false;
+    }
+    assert.equal(playCalls.length, 1, "rebuffers of a converted file do not reopen the source");
+    delete controller.isPlayingTizenConvertedAudio;
+
     // Stalls outside the loop window do not accumulate toward the proxy fallback.
     const isolatedScreen = makeScreen();
     isolatedScreen.tizenAvPlayRebufferLoopUrl = url;
@@ -911,6 +945,89 @@ test("5b2. Tizen AVPlay direct playback stuck in a rebuffer loop switches to the
     assert.equal(playCalls.length, 1);
     assert.equal(playCalls[0].options.preservePlaybackRecoveryState, true);
     assert.equal(stalledScreen.postValidationSameEngineRecoveryAttempts || 0, 0);
+  } finally {
+    console.warn = prevWarn;
+  }
+});
+
+test("5b3. Tizen hls.js post-validation stall switches to AVPlay instead of retrying hls.js", () => {
+  const url = "https://cdn.example/episode.m3u8";
+  const playCalls = [];
+  const warnings = [];
+  let alternativeEngine = "tizen-avplay";
+  const controller = {
+    playbackEngine: "hls.js",
+    isLivePlaybackItemType: () => false,
+    getPlatformAvplayEngineName: () => "tizen-avplay",
+    getAlternativePlaybackEngine: () => alternativeEngine
+  };
+  const internals = {
+    PlayerController: controller,
+    Environment: { isTizen: () => true, isWebOS: () => false },
+    requestWebOsCompanionService: async () => ({}),
+    STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS: 0.25,
+    PLAYBACK_ENGINE_VALIDATION_WINDOW_MS: 30000,
+    PLAYBACK_ENGINE_VALIDATION_MAX_PROGRESS_GAP_SECONDS: 15,
+    POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS: 1,
+    logEngineFsDebug() {},
+    PlayerSettingsStore: {},
+    TrackingScrobbleService: { isEnabled: () => false },
+    getUsableAudioTrackLanguageValue: () => ""
+  };
+  const methods36 = loadFactory(player36Source, "createPlayerScreenMethods36", internals)();
+  const makeScreen = (overrides = {}) => ({
+    ...methods36,
+    activePlaybackUrl: url,
+    hasPresentedPlaybackFrame: true,
+    playbackEngineValidated: true,
+    postValidationSameEngineRecoveryAttempts: 0,
+    getCurrentStreamCandidate: () => ({ id: "s1", url }),
+    getStreamCandidateByUrl: () => ({ id: "s1", url }),
+    playStreamByUrl(targetUrl, options) {
+      playCalls.push({ url: targetUrl, options });
+    },
+    ...overrides
+  });
+
+  const prevWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const screen = makeScreen();
+    assert.equal(screen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].url, url);
+    assert.equal(playCalls[0].options.forceEngine, "tizen-avplay");
+    assert.equal(playCalls[0].options.preservePlaybackState, true);
+    assert.equal(playCalls[0].options.preservePlaybackRecoveryState, true);
+    assert.equal(playCalls[0].options.resetSilentAudioState, false);
+    assert.equal(
+      screen.postValidationSameEngineRecoveryAttempts,
+      0,
+      "switching engines does not spend the same-engine retry"
+    );
+    assert.equal(screen.postValidationRecoveryValidationActive, true);
+    assert.equal(
+      warnings.some(([message]) => String(message).includes("switching player engine")),
+      true
+    );
+
+    // Without an alternative engine (for example ClearKey) the same-engine retry stays.
+    playCalls.length = 0;
+    alternativeEngine = null;
+    const sameEngineScreen = makeScreen();
+    assert.equal(sameEngineScreen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].options.forceEngine, "hls.js");
+    assert.equal(sameEngineScreen.postValidationSameEngineRecoveryAttempts, 1);
+
+    // Live playback keeps the existing same-engine recovery.
+    playCalls.length = 0;
+    alternativeEngine = "tizen-avplay";
+    controller.isLivePlaybackItemType = () => true;
+    const liveScreen = makeScreen();
+    assert.equal(liveScreen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].options.forceEngine, "hls.js");
   } finally {
     console.warn = prevWarn;
   }
@@ -1138,6 +1255,7 @@ test("6. PlayerController.resume detects dead AVPlay / stopped session and Playe
   const screenStub = {
     ...methods32,
     paused: true,
+    hasPresentedPlaybackFrame: true,
     tizenAvPlayConnectionRetryTimer: null,
     controlFocusZone: "buttons",
     getPlaybackControlPaused: () => screenStub.paused,

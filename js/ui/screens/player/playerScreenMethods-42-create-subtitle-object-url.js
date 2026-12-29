@@ -1,4 +1,4 @@
-/* eslint-disable no-unused-vars */
+import { fetchVidaaRead, hasVidaaRuntime } from "../../../platform/vidaa/companion.js";
 import * as internals from "./playerScreenContext.js";
 import { decodeSubtitleBytes } from "../../../core/player/subtitleCharsetDetector.js";
 import { extractSubtitleArchive } from "../../../core/player/subtitleArchive.js";
@@ -44,15 +44,8 @@ function parseRetryAfterSeconds(response) {
 }
 
 export function createPlayerScreenMethods42() {
-  const {
-    localMediaSubtitleRepository,
-    Environment,
-    TizenEngineFsService,
-    isAssSubtitle,
-    convertAssBodyToVtt,
-    decodeSubtitleResponseBody,
-    sanitizeSubtitleMojibake
-  } = internals;
+  const { localMediaSubtitleRepository, Environment, TizenEngineFsService, isAssSubtitle, convertAssBodyToVtt, sanitizeSubtitleMojibake } =
+    internals;
 
   return {
     createSubtitleObjectUrl(body, sourceUrl = "", contentType = "") {
@@ -257,8 +250,9 @@ export function createPlayerScreenMethods42() {
               originalSubtitleUrl
             });
             const needsManualRedirect = hasSensitiveSubtitleHeaders(initialHeaders, subtitleHeaders);
+            const load = hasVidaaRuntime() ? fetchVidaaRead : fetch;
             if (!needsManualRedirect) {
-              return fetch(original, {
+              return load(original, {
                 mode: "cors",
                 redirect: "follow",
                 ...(requestController ? { signal: requestController.signal } : {})
@@ -272,7 +266,7 @@ export function createPlayerScreenMethods42() {
             };
             let currentUrl = original;
             for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
-              const response = await fetch(currentUrl, {
+              const response = await load(currentUrl, {
                 ...requestOptions,
                 headers:
                   redirectCount === 0
@@ -286,7 +280,7 @@ export function createPlayerScreenMethods42() {
                 // Some TV browsers hide Location for a cross-origin redirect.
                 // Retry with no custom headers so unknown redirect targets never
                 // receive stream or subtitle credentials.
-                return fetch(original, {
+                return load(original, {
                   ...requestOptions,
                   redirect: "follow",
                   headers: {}
@@ -297,7 +291,7 @@ export function createPlayerScreenMethods42() {
               }
               const location = response.headers?.get?.("location") || "";
               if (!location || redirectCount === 3) {
-                return fetch(original, {
+                return load(original, {
                   ...requestOptions,
                   redirect: "follow",
                   headers: {}
@@ -306,7 +300,7 @@ export function createPlayerScreenMethods42() {
               try {
                 currentUrl = new URL(location, currentUrl).toString();
               } catch (_) {
-                return fetch(original, {
+                return load(original, {
                   ...requestOptions,
                   redirect: "follow",
                   headers: {}

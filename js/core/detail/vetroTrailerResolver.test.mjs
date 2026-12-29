@@ -1154,7 +1154,7 @@ test("Detail playNextTrailerCandidate detaches failing YouTube iframe before asy
   };
 
   // Case 1: Dead yt1 iframe emits error followed immediately by controllable:false state while Vetro resolves yt2.
-  const { screen: s1, syncSources: sync1 } = createScreen();
+  const { screen: _s1, syncSources: sync1 } = createScreen();
   for (const listener of Array.from(messageListeners)) {
     listener({
       source: fakeFrameWindow,

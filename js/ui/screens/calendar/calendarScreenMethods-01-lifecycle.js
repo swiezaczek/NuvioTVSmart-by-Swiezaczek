@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import { requestAppExit } from "../../navigation/appExit.js";
 import * as internals from "./calendarScreen.js";
 
@@ -15,7 +14,6 @@ export function createCalendarScreenMethods01() {
     resetDpadRepeat,
     scrollFocusedIntoContainer,
     activateLegacySidebarAction,
-    bindRootSidebarEvents,
     getRootSidebarNodes,
     getRootSidebarSelectedNode,
     getSidebarProfileState,
@@ -350,7 +348,7 @@ export function createCalendarScreenMethods01() {
         this.focusMainNode();
         return;
       }
-      if (code === 37 && focused?.closest?.(".calendar-day-panel")) {
+      if (code === (this.isCalendarRtl() ? 39 : 37) && focused?.closest?.(".calendar-day-panel")) {
         event?.preventDefault?.();
         this.focusSelectedCell();
         return;

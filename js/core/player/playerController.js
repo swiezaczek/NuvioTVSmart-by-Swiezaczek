@@ -13,6 +13,7 @@ import {
 import { Platform } from "../../platform/index.js";
 import { TizenPlaybackProxy } from "../../platform/tizen/tizenPlaybackProxy.js";
 import { WebOsPlaybackProxy } from "../../platform/webos/webosPlaybackProxy.js";
+import { WebOsPlaybackBuffer } from "../../platform/webos/webosPlaybackBuffer.js";
 import { WatchProgressSyncService } from "../profile/watchProgressSyncService.js";
 import { nativeVideoEngine } from "./engines/nativeVideoEngine.js";
 import { hlsJsEngine } from "./engines/hlsJsEngine.js";
@@ -83,6 +84,7 @@ export {
   Platform,
   TizenPlaybackProxy,
   WebOsPlaybackProxy,
+  WebOsPlaybackBuffer,
   WatchProgressSyncService,
   nativeVideoEngine,
   hlsJsEngine,
@@ -301,6 +303,7 @@ export const PlayerController = {
   avplaySubtitleTracks: [],
   selectedAvPlayAudioTrackIndex: -1,
   selectedAvPlaySubtitleTrackIndex: -1,
+  avplayNativeTextTrackIndex: -1,
   pendingAvPlayAudioTrackIndex: -1,
   desiredAvPlayAudioTrackIndex: -1,
   desiredAvPlayAudioTrackUntil: 0,
@@ -328,6 +331,8 @@ export const PlayerController = {
   avplayQueuedSeek: null,
   avplayPendingPlaybackAction: null,
   avplayPreparedHandled: false,
+  avplayPreparedHandlersRunning: false,
+  avplayNotifiedTrackState: null,
   avplayPreparedPollTimer: null,
   avplayDisplayRectDeferred: false,
   avplaySeekTimeoutTimer: null,
@@ -343,9 +348,11 @@ export const PlayerController = {
   lastHlsErrorDiagnostic: null,
   hlsBufferStallWarningTimer: null,
   currentPlaybackUrl: "",
+  webOsPlaybackBufferSessionId: "",
   currentPlaybackHeaders: {},
   currentPlaybackMediaSourceType: null,
   currentClearKeys: null,
+  currentStreamAudioDelay: null,
   clearKeyAudioDisabled: false,
   preparedClearKeySet: null,
   clearKeySession: null,

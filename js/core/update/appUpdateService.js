@@ -1,3 +1,4 @@
+import { Platform } from "../../platform/index.js";
 import { withRequestTimeout } from "../network/requestTimeout.js";
 import { FORK_RELEASE_REPO } from "./forkRelease.js";
 
@@ -80,9 +81,16 @@ function parseReleasePackageAsset(release, tag, buildFileName) {
   return { url, sha256: digest[1].toLowerCase() };
 }
 
-// The release's webOS package, only when GitHub lists a checksum for it.
+// The release's webOS package, only when GitHub lists a checksum for it. Full HD
+// and HD sets draw apps on a 1280x720 plane and need the package declaring it.
 export function parseWebosPackage(release, tag) {
-  return parseReleasePackageAsset(release, tag, (version) => `NuvioTV-webOS-${version}.ipk`);
+  // Keep the installed package variant even when the viewport is resized.
+  const resolution = globalThis.__NUVIO_WEBOS_RESOLUTION__;
+  const use720 = resolution
+    ? resolution === "1280x720"
+    : Boolean(globalThis.__NUVIO_WEBOS_UI_PLANE__);
+  const prefix = use720 ? "NuvioTV-webOS-FullHD-" : "NuvioTV-webOS-";
+  return parseReleasePackageAsset(release, tag, (version) => `${prefix}${version}.ipk`);
 }
 
 // The release's unsigned Tizen WGT: Tizen self-update reads its files with
@@ -143,7 +151,8 @@ export function parseLatestRelease(release) {
 export async function getLatestAppUpdate({
   currentVersion,
   fetchImpl = globalThis.fetch,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  platform = Platform.getName()
 } = {}) {
   if (typeof fetchImpl !== "function") {
     throw new Error("Fetch is unavailable");
@@ -166,9 +175,21 @@ export async function getLatestAppUpdate({
         throw error;
       }
 
-      const release = parseLatestRelease(await response.json());
+      const payload = await response.json();
+      if (platform === "vega" && !globalThis.__NUVIO_VEGA_UPDATE__?.packageFor?.(payload)) {
+        return null;
+      }
+      const release = parseLatestRelease(payload);
       if (!release || !isRemoteAppVersionNewer(release.tag, currentVersion)) {
         return null;
+      }
+      // The release workflow uploads the packages a few minutes after publishing,
+      // and both self-update and Nuvio TV Installer need them.
+      if (platform === "tizen" && !release.tizenPackage) return null;
+      if (platform === "webos" && !release.webosPackage) return null;
+      if (platform === "vega") {
+        release.vegaPackage = globalThis.__NUVIO_VEGA_UPDATE__?.packageFor(payload) || null;
+        release.assetSizeBytes = release.vegaPackage?.size || 0;
       }
       return release;
     },
@@ -186,14 +207,15 @@ export async function getLatestAppUpdateWithRetry({
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   retryDelayMs = DEFAULT_RETRY_DELAY_MS,
-  maxAttempts = DEFAULT_MAX_ATTEMPTS
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  platform = Platform.getName()
 } = {}) {
   const attempts = Math.max(1, Number(maxAttempts) || DEFAULT_MAX_ATTEMPTS);
   let lastError = null;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await getLatestAppUpdate({ currentVersion, fetchImpl, timeoutMs });
+      return await getLatestAppUpdate({ currentVersion, fetchImpl, timeoutMs, platform });
     } catch (error) {
       lastError = error;
       if (attempt >= attempts || !isRetryableUpdateCheckError(error)) {

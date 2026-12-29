@@ -91,10 +91,32 @@ export function writeProgrammaticScrollPosition(container, axis, value) {
   container[property] = value;
 }
 
+// First step of a scroll that starts inside an animation frame (startInFrame),
+// so the row already moves in the frame that paints the new focus.
+const SCROLL_FRAME_MS = 1000 / 60;
+// A longer frame is a stall, not motion: painting a new focus can take over
+// 100 ms on a 2018 Tizen set, longer than the whole tween. It counts as one frame.
+const SCROLL_STALL_MS = 50;
+
 export function createHomeScreenMethods02() {
-  const { MODERN_HOME_CONSTANTS, findHomeFocusIdentityMatch, MODERN_CAMERA_PAN_EASING } = internals;
+  const { MODERN_HOME_CONSTANTS, findHomeFocusIdentityMatch } = internals;
 
   return {
+    restoreTrackScrollStates(trackStates) {
+      const tracksByKey = new Map();
+      this.getNavigationTrackNodes().forEach((track) => {
+        const key = String(track.dataset.trackRowKey || "");
+        if (!tracksByKey.has(key)) {
+          tracksByKey.set(key, track);
+        }
+      });
+      Object.entries(trackStates || {}).forEach(([rowKey, scrollLeft]) => {
+        const track = tracksByKey.get(rowKey);
+        if (track) {
+          track.scrollLeft = Number(scrollLeft || 0);
+        }
+      });
+    },
     restoreModernFocusState(focusState) {
       if (this.homeHoldFocusLocked || !focusState || this.layoutMode !== "modern") {
         return false;
@@ -105,12 +127,7 @@ export function createHomeScreenMethods02() {
         return false;
       }
 
-      Object.entries(focusState.trackStates || {}).forEach(([rowKey, scrollLeft]) => {
-        const track = this.getNavigationTrackNodes().find((node) => String(node.dataset.trackRowKey || "") === String(rowKey || ""));
-        if (track) {
-          track.scrollLeft = Number(scrollLeft || 0);
-        }
-      });
+      this.restoreTrackScrollStates(focusState.trackStates);
 
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
       writeProgrammaticScrollPosition(viewport, "y", Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0))));
@@ -151,12 +168,7 @@ export function createHomeScreenMethods02() {
         return false;
       }
 
-      Object.entries(focusState.trackStates || {}).forEach(([rowKey, scrollLeft]) => {
-        const track = this.getNavigationTrackNodes().find((node) => String(node.dataset.trackRowKey || "") === String(rowKey || ""));
-        if (track) {
-          track.scrollLeft = Number(scrollLeft || 0);
-        }
-      });
+      this.restoreTrackScrollStates(focusState.trackStates);
 
       const maxScrollTop = Math.max(0, main.scrollHeight - main.clientHeight);
       writeProgrammaticScrollPosition(main, "y", Math.max(0, Math.min(maxScrollTop, Number(focusState.mainScrollTop || 0))));
@@ -312,7 +324,8 @@ export function createHomeScreenMethods02() {
         cancelAnimationFrame(existing[key]);
       }
 
-      const startTime = performance.now();
+      let elapsedMs = 0;
+      let lastTime = null;
       let lastWrittenPosition = Math.round(startValue);
       const tick = (now) => {
         if (container.isConnected === false) {
@@ -322,7 +335,12 @@ export function createHomeScreenMethods02() {
           clearCameraScrollActive(container);
           return;
         }
-        const progress = Math.min(1, (now - startTime) / effectiveDuration);
+        // Frame timestamps can precede the call that started the tween, so
+        // counting from that call first moved the row backwards (#2633).
+        const frameMs = lastTime === null ? SCROLL_FRAME_MS : Math.max(0, now - lastTime);
+        elapsedMs += frameMs > SCROLL_STALL_MS ? SCROLL_FRAME_MS : frameMs;
+        lastTime = now;
+        const progress = Math.min(1, elapsedMs / effectiveDuration);
         const nextRounded = Math.round(startValue + (nextValue - startValue) * easing(progress));
         if (nextRounded !== lastWrittenPosition) {
           writeProgrammaticScrollPosition(container, axis, nextRounded);
@@ -344,6 +362,10 @@ export function createHomeScreenMethods02() {
 
       markCameraScrollActive(container);
       this.trackScrollContainer?.(container);
+      if (options?.startInFrame) {
+        tick(performance.now());
+        return;
+      }
       existing[key] = requestAnimationFrame(tick);
       map.set(container, existing);
     },
@@ -373,7 +395,9 @@ export function createHomeScreenMethods02() {
       const key = axis === "y" ? "y" : "x";
       if (this.shouldUseImmediateFocusScroll()) {
         this.cancelScrollAnimation(container, axis);
-        this.animateScroll(container, axis, nextValue, MODERN_HOME_CONSTANTS.constrainedScrollDurationMs);
+        this.animateScroll(container, axis, nextValue, MODERN_HOME_CONSTANTS.constrainedScrollDurationMs, {
+          startInFrame: options?.startInFrame
+        });
         return;
       }
       const prefersReducedMotion = getPrefersReducedMotion();
@@ -496,12 +520,14 @@ export function createHomeScreenMethods02() {
         markCameraScrollActive(container);
       }
       this.trackScrollContainer?.(container);
+      if (options?.startInFrame) {
+        state.lastTime -= SCROLL_FRAME_MS;
+        tick(state.lastTime + SCROLL_FRAME_MS);
+        return;
+      }
       state.raf = requestAnimationFrame(tick);
       existing[key] = state;
       springMap.set(container, existing);
-    },
-    getModernCameraPanEasing() {
-      return MODERN_CAMERA_PAN_EASING;
     },
     shouldUseDelayedModernCameraFollow(target, _direction = null) {
       return false;

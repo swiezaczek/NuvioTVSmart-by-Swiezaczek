@@ -14,7 +14,6 @@ import {
   subtitleBackgroundRadiusCss,
   subtitleDropShadowCss,
   subtitleLineSpacingMetrics,
-  subtitleOutlineShadowCss,
   subtitleFontFamilyCss,
   splitSubtitleBackground,
   joinSubtitleBackground,

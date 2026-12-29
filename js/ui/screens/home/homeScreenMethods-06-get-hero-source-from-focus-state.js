@@ -231,9 +231,6 @@ export function createHomeScreenMethods06() {
       options.push({ action: "remove", label: t("cw_action_remove", {}, "Remove") });
       return options;
     },
-    renderContinueWatchingMenu() {
-      return "";
-    },
     getPosterHoldMenuItem() {
       return this.posterHoldMenu?.item || null;
     },
@@ -265,9 +262,6 @@ export function createHomeScreenMethods06() {
         });
       }
       return options;
-    },
-    renderPosterHoldMenu() {
-      return "";
     },
     renderActiveHoldMenu() {
       return "";

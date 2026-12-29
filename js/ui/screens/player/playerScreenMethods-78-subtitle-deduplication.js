@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { SubtitleDeduplicationSettingsStore } from "../../../data/local/subtitleDeduplicationSettingsStore.js";
 import {

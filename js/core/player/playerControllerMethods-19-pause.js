@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerController.js";
 
 export function createPlayerControllerMethods19() {
@@ -195,6 +194,7 @@ export function createPlayerControllerMethods19() {
       this.cancelProxyRedirectObservation = null;
       this.stopWebOsDtsAudioTranscode({ resetFailures: true });
       this.stopTizenDtsAudioTranscode({ resetFailures: true });
+      this.stopWebOsPlaybackBuffer();
       this.stopVetroAudioBridge?.({
         resetFailures: true,
         resetProbedTracks: true,

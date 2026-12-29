@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 const MAX_STARTUP_ADDON_SUBTITLE_FALLBACK_ATTEMPTS = 4;
@@ -37,7 +36,12 @@ export function createPlayerScreenMethods55() {
       }
 
       const usingAvPlay = typeof PlayerController.isUsingAvPlay === "function" ? PlayerController.isUsingAvPlay() : false;
-      if ((usingAvPlay && Environment.isTizen()) || Environment.isWebOS()) {
+      if (
+        (usingAvPlay && Environment.isTizen()) ||
+        Environment.isWebOS() ||
+        PlayerController.video?.loadNativeSource ||
+        Environment.isVidaa?.()
+      ) {
         try {
           if (await this.applyTvHtmlAddonSubtitle(subtitle, subtitleIndex, selectionToken)) {
             if (!startupSelection && previousManualKey) {

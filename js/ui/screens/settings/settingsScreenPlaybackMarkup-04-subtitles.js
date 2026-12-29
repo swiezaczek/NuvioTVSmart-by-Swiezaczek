@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./settingsScreenContext.js";
 import { hasPreferredSubtitleLanguage } from "../../../data/local/playerSettingsStore.js";
 
@@ -6,17 +5,9 @@ export function renderPlaybackSubtitleBody(model) {
   const {
     AudioSyncSettingsStore,
     SubtitleDeduplicationSettingsStore,
-    SUBTITLE_VERTICAL_OFFSET_DEFAULT,
     labelForOptionId,
-    SUBTITLE_SIZE_OPTIONS,
-    SUBTITLE_OFFSET_OPTIONS,
     SUBTITLE_TEXT_COLOR_OPTIONS,
-    SUBTITLE_TEXT_OPACITY_OPTIONS,
-    SUBTITLE_OUTLINE_COLOR_OPTIONS,
     normalizeSubtitleStyleHex,
-    clampSubtitleSize,
-    clampSubtitleTextOpacity,
-    clampSubtitleOffset,
     t,
     labelForSubtitlePlaybackLanguage,
     escapeHtml

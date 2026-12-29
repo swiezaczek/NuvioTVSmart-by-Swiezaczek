@@ -1,4 +1,5 @@
 import { trackingErrorMessage } from "../../components/trackingErrorMessage.js";
+import { ListPickerDialog } from "../../components/listPickerDialog.js";
 import { getPosterListPickerOptions } from "../../components/posterOptionsMenu.js";
 import * as internals from "./homeScreenContext.js";
 
@@ -27,6 +28,7 @@ export function createHomeScreenMethods07() {
     title: item.name || item.title || item.id || "Untitled",
     poster: item.poster || null,
     background: item.background || item.backdrop || null,
+    logo: item.logo || null,
     description: item.description || "",
     releaseInfo: item.releaseInfo || "",
     imdbRating: item.imdbRating == null ? null : Number(item.imdbRating),
@@ -124,23 +126,11 @@ export function createHomeScreenMethods07() {
       this.lockHomeHoldFocus();
       this.destroyHomeHoldDialog();
       const item = this.posterListPicker.item || {};
-      this._homeHoldDialog = new NuvioDialog({
+      this._homeHoldDialog = new ListPickerDialog({
         title: item.name || item.title || item.id || "Untitled",
-        subtitle: t("detail_lists_subtitle", {}, "Choose which lists should include this title"),
         error: this.posterListPicker.error || null,
-        widthVw: 52,
-        buttons: this.getPosterListPickerOptions().map((option) => ({
-          label: option.label,
-          key: option.action,
-          selected: option.selected,
-          className: option.className,
-          checkPlacement: option.checkPlacement,
-          onAction: () => {
-            void this.activatePosterListPickerOption(option.action);
-          }
-        })),
-        panelClassName: "poster-list-picker-dialog-panel",
-        actionsClassName: "poster-list-picker-actions",
+        options: this.getPosterListPickerOptions(),
+        onAction: (action) => void this.activatePosterListPickerOption(action),
         onDismiss: () => {
           this.suppressHoldMenuEnterUntilKeyUp = false;
           this._homeHoldDialog = null;
@@ -160,30 +150,24 @@ export function createHomeScreenMethods07() {
       const dialogToken = (this.homeDialogRequestToken = (this.homeDialogRequestToken || 0) + 1);
       const hasMembershipTabs = typeof libraryRepository.getMembershipListTabs === "function";
       // Start the fallback request immediately so overlapping opens cancel each other.
-      const fallbackTabsPromise = hasMembershipTabs
-        ? null
-        : libraryRepository.getListTabs().catch(() => []);
-      const sourceMode = await libraryRepository
-        .getSourceMode()
-        .catch(() => LibrarySourceMode.LOCAL);
+      const fallbackTabsPromise = hasMembershipTabs ? null : libraryRepository.getListTabs().catch(() => []);
+      const sourceMode = await libraryRepository.getSourceMode().catch(() => LibrarySourceMode.LOCAL);
       const tabs = hasMembershipTabs
         ? await libraryRepository
-            .getMembershipListTabs({ sourceMode })
+            .getMembershipListTabs({ sourceMode, wait: false })
             .catch(() => libraryRepository.getListTabs({ sourceMode }).catch(() => []))
         : await fallbackTabsPromise;
       if (!isDialogRequestActive(this, loadToken, dialogToken)) {
         return false;
       }
       const contentType = item.type || "movie";
-      const filteredTabs = (Array.isArray(tabs) ? tabs : []).filter((tab) =>
-        supportsMembershipFor(tab, contentType)
-      );
+      const filteredTabs = (Array.isArray(tabs) ? tabs : []).filter((tab) => supportsMembershipFor(tab, contentType));
       const resolvedTabs = filteredTabs.length
         ? filteredTabs
         : [{ key: "local", title: t("detail.library", {}, "Library"), type: "local" }];
       const libraryItem = toLibraryItem(item);
       const snapshot = await libraryRepository
-        .getMembershipSnapshot(libraryItem, { sourceMode })
+        .getMembershipSnapshot(libraryItem, { sourceMode, wait: false })
         .catch(() => ({ listMembership: {} }));
       if (!isDialogRequestActive(this, loadToken, dialogToken)) {
         return false;
@@ -197,11 +181,13 @@ export function createHomeScreenMethods07() {
         };
       }
       this.posterHoldMenu = null;
+      const membership = Object.fromEntries(resolvedTabs.map((tab) => [tab.key, Boolean(snapshot?.listMembership?.[tab.key])]));
       this.posterListPicker = {
         item: libraryItem,
         sourceMode,
         tabs: resolvedTabs,
-        membership: Object.fromEntries(resolvedTabs.map((tab) => [tab.key, Boolean(snapshot?.listMembership?.[tab.key])])),
+        membership,
+        initialMembership: membership,
         error: ""
       };
       return this.mountPosterListPickerDialog();
@@ -213,11 +199,7 @@ export function createHomeScreenMethods07() {
       const normalizedAction = String(action || "");
       if (normalizedAction.startsWith("toggleLibraryList:")) {
         const key = normalizedAction.slice("toggleLibraryList:".length);
-        const toggled = toggleMembershipSelection(
-          this.posterListPicker.tabs,
-          this.posterListPicker.membership,
-          key
-        );
+        const toggled = toggleMembershipSelection(this.posterListPicker.tabs, this.posterListPicker.membership, key);
         this.posterListPicker.membership = toggled.membership;
         const wasDestructive = Boolean(this.posterListPicker.destructiveRemovalRequired);
         this.posterListPicker.destructiveRemovalRequired = false;
@@ -226,10 +208,7 @@ export function createHomeScreenMethods07() {
         } else {
           // Update the checks in place: a remount would move focus back to the first list.
           this.posterListPicker.tabs.forEach((tab) => {
-            this._homeHoldDialog?.setButtonSelected?.(
-              `toggleLibraryList:${tab.key}`,
-              Boolean(this.posterListPicker.membership[tab.key])
-            );
+            this._homeHoldDialog?.setButtonSelected?.(`toggleLibraryList:${tab.key}`, Boolean(this.posterListPicker.membership[tab.key]));
           });
         }
         return true;
@@ -239,7 +218,8 @@ export function createHomeScreenMethods07() {
           await libraryRepository.applyMembershipChanges(
             this.posterListPicker.item,
             {
-              desiredMembership: this.posterListPicker.membership || {}
+              desiredMembership: this.posterListPicker.membership || {},
+              initialMembership: this.posterListPicker.initialMembership
             },
             {
               destructiveRemovalConfirmed: normalizedAction === "confirmDestructiveSimklRemoval",
@@ -312,9 +292,7 @@ export function createHomeScreenMethods07() {
         isSaved =
           typeof membershipHasSavedItemForSource === "function"
             ? membershipHasSavedItemForSource(membership, librarySourceMode)
-            : Object.entries(membership).some(
-                ([key, selected]) => selected === true && !String(key).startsWith("local:status:")
-              );
+            : Object.entries(membership).some(([key, selected]) => selected === true && !String(key).startsWith("local:status:"));
       }
       if (!isDialogRequestActive(this, loadToken, dialogToken)) {
         return false;

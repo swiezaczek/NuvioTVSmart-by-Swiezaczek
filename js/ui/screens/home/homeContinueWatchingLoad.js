@@ -141,8 +141,14 @@ export function startHomeContinueWatchingLoad(context) {
         dismissedNextUpKeys,
         prefs.showUnairedNextUp !== false
       );
+      // Android hands a recent seed whose metadata did not load to the background pass.
+      const unresolvedNextUpContentIds = new Set();
       const startOlderNextUpPassIfNeeded = () => {
-        if (!olderNextUpSeeds.length || this.layoutPrefs?.continueWatchingEnabled === false) {
+        const seeds = [
+          ...splitCandidates.recent.filter((entry) => unresolvedNextUpContentIds.has(String(entry?.contentId || "").trim())),
+          ...olderNextUpSeeds
+        ];
+        if (!seeds.length || this.layoutPrefs?.continueWatchingEnabled === false) {
           return;
         }
         if (this.olderNextUpLoadGeneration === loadGeneration) {
@@ -150,8 +156,8 @@ export function startHomeContinueWatchingLoad(context) {
         }
         this.olderNextUpLoadGeneration = loadGeneration;
         void startHomeOlderNextUpPass(this, {
-          seeds: olderNextUpSeeds,
-          olderSeedContentIds: olderNextUpContentIds,
+          seeds,
+          olderSeedContentIds: new Set([...olderNextUpContentIds, ...unresolvedNextUpContentIds]),
           cutoffMs: olderNextUpCutoffMs,
           windowDays: nextUpSeedOptions.applyDaysCap ? continueWatchingDaysCap : 0,
           isCurrent: isCurrentHomeContinueWatchingLoad
@@ -337,50 +343,22 @@ export function startHomeContinueWatchingLoad(context) {
           allProgress: this.allProgress,
           watchedItems: this.watchedItems,
           nextUpProgressCandidates: this.nextUpProgressCandidates,
-          shouldContinue: isCurrentHomeContinueWatchingLoad,
-          onHeadReady: (headInProgressItems) => {
-            if (!isCurrentHomeContinueWatchingLoad() || !Array.isArray(headInProgressItems) || !headInProgressItems.length) {
-              return;
-            }
-            const placedContentIds = new Set(
-              headInProgressItems.map((entry) => String(entry?.contentId || entry?.id || "").trim()).filter(Boolean)
-            );
-            const awaitingNextUp = continueWatchingCardsAwaitingNextUp(
-              this.continueWatchingDisplay,
-              placedContentIds,
-              recentNextUpContentIds,
-              dismissedNextUpKeys
-            );
-            const partialDisplay = selectContinueWatchingDisplayItems(
-              sortContinueWatchingItemsForDisplay(
-                mergeOlderNextUpItems([...headInProgressItems, ...awaitingNextUp], this.olderNextUpItems),
-                this.layoutPrefs?.continueWatchingSortMode
-              ).slice(0, CW_MAX_VISIBLE_ITEMS)
-            );
-            if (!partialDisplay.length) {
-              return;
-            }
-            const beforePartialSignature = buildContinueWatchingSignature(this.continueWatchingDisplay);
-            const partialSignature = buildContinueWatchingSignature(partialDisplay);
-            this.continueWatchingDisplay = partialDisplay;
-            this.syncContinueWatchingHeroFromFocusedCard?.();
-            this.continueWatchingInitialResolved = true;
-            if (this.hasLoadedOnce) {
-              this.releaseInitialHomeLoading();
-            }
-            this.continueWatchingLoading = false;
-            this.persistContinueWatchingSnapshot();
-            if (beforePartialSignature !== partialSignature) {
-              this.requestBackgroundRender();
-            }
-          }
+          unresolvedNextUpContentIds,
+          shouldContinue: isCurrentHomeContinueWatchingLoad
         });
         if (!isCurrentHomeContinueWatchingLoad()) {
           return;
         }
+        // Android keeps the card on screen until its metadata loads again.
+        const unresolvedCards = continueWatchingCardsAwaitingNextUp(
+          this.continueWatchingDisplay,
+          new Set(enriched.map((item) => String(item?.contentId || "").trim())),
+          unresolvedNextUpContentIds,
+          dismissedNextUpKeys
+        );
         const nextDisplay = selectContinueWatchingDisplayItems(
           sortContinueWatchingItemsForDisplay(
-            mergeOlderNextUpItems(enriched, this.olderNextUpItems),
+            mergeOlderNextUpItems([...enriched, ...unresolvedCards], this.olderNextUpItems),
             this.layoutPrefs?.continueWatchingSortMode
           ).slice(0, CW_MAX_VISIBLE_ITEMS)
         );
@@ -394,8 +372,6 @@ export function startHomeContinueWatchingLoad(context) {
           this.continueWatchingLoading = false;
           return;
         }
-        const preFinalDisplaySignature = buildContinueWatchingSignature(this.continueWatchingDisplay);
-        const preFinalLoadingState = Boolean(this.continueWatchingLoading);
         this.continueWatchingDisplay = nextDisplay;
         this.syncContinueWatchingHeroFromFocusedCard?.();
         this.scheduleContinueWatchingReleaseRefresh?.();
@@ -429,8 +405,8 @@ export function startHomeContinueWatchingLoad(context) {
         const nextDisplaySignature = buildContinueWatchingSignature(this.continueWatchingDisplay);
         const nextHeroIdentity = buildHeroIdentity(this.heroItem);
         if (
-          preFinalLoadingState !== this.continueWatchingLoading ||
-          preFinalDisplaySignature !== nextDisplaySignature ||
+          previousLoadingState !== this.continueWatchingLoading ||
+          previousDisplaySignature !== nextDisplaySignature ||
           (!preserveHomeReturnState && previousHeroIdentity !== nextHeroIdentity)
         ) {
           this.requestBackgroundRender();

@@ -9,8 +9,12 @@ globalThis.localStorage = {
 };
 globalThis.window ||= { addEventListener() {}, removeEventListener() {} };
 
-const { buildHeroDisplayModel, renderMetaTokens } =
-  await import("./homeScreenHelpers-11-build-hero-display-model.js");
+const {
+  buildHeroDisplayModel,
+  buildModernHeroPresentation,
+  renderMetaTokens,
+  renderModernHeroPrimary
+} = await import("./homeScreenHelpers-11-build-hero-display-model.js");
 
 const prefs = { homeImdbRatingsVisibility: "both", detailImdbRatingsVisibility: "both" };
 const hero = {
@@ -57,4 +61,27 @@ test("Modern hero displays up to two genres in metaPrimary", () => {
     prefs
   );
   assert.ok(cwDisplay.metaPrimary.includes("Horror, Comedy"));
+});
+
+test("Modern hero has no divider before IMDb like Android", () => {
+  const dots = (trailingMeta) =>
+    renderModernHeroPrimary({
+      leadingMeta: ["Movie", "Drama"],
+      trailingMeta,
+      showImdbPrimary: true,
+      imdbText: "8.4"
+    }).split("home-hero-dot").length - 1;
+  assert.equal(dots(["58m", "2021"]), 2);
+  assert.equal(dots([]), 1);
+});
+
+test("the Classic hero shows the year only, the Modern one the full movie date", () => {
+  const movie = {
+    ...hero,
+    type: "movie",
+    releaseInfo: "2024",
+    released: "2024-03-01T00:00:00.000Z"
+  };
+  assert.ok(buildHeroDisplayModel(movie, "classic", prefs).metaPrimary.includes("2024"));
+  assert.ok(!buildModernHeroPresentation(movie, prefs).trailingMeta.includes("2024"));
 });

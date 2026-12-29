@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods73() {
@@ -53,6 +52,7 @@ export function createPlayerScreenMethods73() {
         this.clearPostPlayFocusTimer();
         this.clearPostPlayLongPressTimer();
         this.clearEpisodePanelLongPressTimer?.();
+        this.stopEpisodeDescriptionScroll?.();
         if (this.subtitleOptionHoldPending?.timer) {
           clearTimeout(this.subtitleOptionHoldPending.timer);
         }
@@ -257,6 +257,9 @@ export function createPlayerScreenMethods73() {
           }
         } catch (_) {}
         this.uiRefs = null;
+        this.sourceRows = null;
+        this.episodeRows = null;
+        this.episodeStreamRows = null;
         this.lastUiTickState = null;
         this.hdrPlaybackSourceKey = "";
         this.hdrPlaybackSourceUrl = "";

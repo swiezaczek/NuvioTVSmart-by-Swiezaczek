@@ -1,10 +1,10 @@
+import { selectHeroItems } from "./homeHeroSelection.js";
 import { resolveContinueWatchingEpisodeRating } from "./continueWatchingEpisodeRating.js";
 import {
   dedupeContinueWatchingInProgress,
   isServerContentId,
   resolveContinueWatchingSeriesContentId
 } from "./continueWatchingSeriesIdentity.js";
-import { isHomeCameraScrolling } from "./homeScreenMethods-02-restore-modern-focus-state.js";
 import * as internals from "./homeScreenContext.js";
 import {
   buildLibraryPremiereCards,
@@ -17,49 +17,6 @@ import {
   writeLibraryPremiereCache
 } from "./libraryPremieres.js";
 import { isLiveContinueWatchingItem } from "./liveContinueWatching.js";
-
-const CW_IMMEDIATE_ENRICH_COUNT = 12;
-const CW_FULL_TIER_ENRICH_LIMIT = 50;
-const CW_BACKGROUND_ENRICH_QUIET_MS = 1500;
-const CW_BACKGROUND_ENRICH_POLL_MS = 200;
-const CW_BACKGROUND_ENRICH_CHUNK_SIZE = 6;
-
-function isContinueWatchingCameraActive(screen) {
-  if (typeof isHomeCameraScrolling === "function" && isHomeCameraScrolling()) {
-    return true;
-  }
-  if (Number(globalThis?.__nuvioActiveCameraScrollCount || 0) > 0) {
-    return true;
-  }
-  if (typeof screen?.isModernHydrationScrollActive === "function" && screen.isModernHydrationScrollActive()) {
-    return true;
-  }
-  if (typeof screen?.isModernVerticalScrollActive === "function" && screen.isModernVerticalScrollActive()) {
-    return true;
-  }
-  return false;
-}
-
-async function waitForContinueWatchingBackgroundQuiet(screen, shouldContinue, options = {}) {
-  const quietMs = Math.max(0, Number(options?.backgroundQuietMs ?? CW_BACKGROUND_ENRICH_QUIET_MS));
-  const pollMs = Math.max(20, Number(options?.backgroundPollMs ?? CW_BACKGROUND_ENRICH_POLL_MS));
-  while (true) {
-    if (typeof shouldContinue === "function" && !shouldContinue()) {
-      return false;
-    }
-    const scrolling = isContinueWatchingCameraActive(screen);
-    const lastInputAt = Number(screen?.lastHomeInputAt || 0);
-    const elapsedMs = lastInputAt > 0 ? Date.now() - lastInputAt : Infinity;
-    if (!scrolling && elapsedMs >= quietMs) {
-      return true;
-    }
-    if (typeof setTimeout !== "function") {
-      return true;
-    }
-    const waitMs = scrolling ? pollMs : Math.max(20, Math.min(pollMs, quietMs - elapsedMs));
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
-  }
-}
 
 function continueWatchingHeroEpisodeKey(hero = {}) {
   const id = String(hero?.contentId || hero?.id || "").trim();
@@ -83,7 +40,6 @@ export function createHomeScreenMethods27() {
     resolveImdbRating,
     parseRuntimeMinutes,
     isCollectionFolderItem,
-    normalizeCollectionFolderItem,
     normalizeHomeRowItem,
     withTimeout,
     isSeriesTypeForContinueWatching,
@@ -102,6 +58,57 @@ export function createHomeScreenMethods27() {
 
   const libraryPremieresEnabled = (screen) =>
     screen.layoutPrefs?.showPremieresInCw !== false && screen.layoutPrefs?.continueWatchingEnabled !== false;
+
+  // Classic and Grid only: the Modern hero is enriched with the focused card.
+  const isHeroTmdbEnabled = () => {
+    const settings = TmdbSettingsStore.get();
+    return Boolean(settings.enabled && TMDB_API_KEY && (settings.useArtwork || settings.useBasicInfo || settings.useDetails));
+  };
+  const heroEnrichmentKey = (hero) => {
+    const { language, useArtwork, useBasicInfo, useDetails } = TmdbSettingsStore.get();
+    return [hero.id, hero.type, language, useArtwork, useBasicInfo, useDetails].join("|");
+  };
+  const fetchEnrichedHero = async (hero) => {
+    try {
+      const settings = TmdbSettingsStore.get();
+      const tmdbId = await withTimeout(TmdbService.ensureTmdbId(hero.id, hero.type), 2200, null);
+      const tmdb =
+        tmdbId &&
+        (await withTimeout(
+          TmdbMetadataService.fetchEnrichment({
+            tmdbId,
+            contentType: hero.type,
+            language: settings.language,
+            includeCredits: false
+          }),
+          2400,
+          null
+        ));
+      if (!tmdb) {
+        return null;
+      }
+      const enriched = { ...hero };
+      if (settings.useArtwork) {
+        enriched.background = tmdb.backdrop || hero.background;
+        enriched.poster = tmdb.poster || hero.poster;
+        enriched.logo = tmdb.logo || hero.logo;
+      }
+      if (settings.useBasicInfo) {
+        enriched.name = tmdb.localizedTitle || hero.name;
+        enriched.description = tmdb.description || hero.description;
+        enriched.genres = tmdb.genres?.length ? tmdb.genres : hero.genres;
+      }
+      if (settings.useDetails) {
+        enriched.runtimeMinutes = parseRuntimeMinutes(tmdb.runtime) || hero.runtimeMinutes;
+        enriched.status = tmdb.status || hero.status;
+        enriched.ageRating = tmdb.ageRating || hero.ageRating;
+      }
+      return normalizeCatalogItem(enriched, hero.type || "movie");
+    } catch (error) {
+      console.warn("Hero TMDB enrichment failed", error);
+      return null;
+    }
+  };
 
   return {
     hasCachedLibraryPremieres() {
@@ -240,182 +247,139 @@ export function createHomeScreenMethods27() {
     },
     async enrichContinueWatching(items = [], options = {}) {
       const shouldContinue = typeof options?.shouldContinue === "function" ? options.shouldContinue : null;
+      const pendingEnrichmentSaves = [];
       const allItems = Array.isArray(items) ? items : [];
       // Only the cards the row mounts on first paint need the cold-start
       // lookup burst; the rest stay visible from local progress and cache.
       const progressiveRendering = String(this.layoutPrefs?.continueWatchingSortMode || "") !== "split_upcoming";
-      const enrichLimit = progressiveRendering
-        ? this.isPerformanceConstrained?.() === true
+      const enrichLimit =
+        this.isPerformanceConstrained?.() === true && progressiveRendering
           ? Math.max(1, Number(this.getContinueWatchingRenderBatchSize?.() || 18))
-          : Math.min(allItems.length, CW_FULL_TIER_ENRICH_LIMIT)
-        : allItems.length;
+          : allItems.length;
       const itemsToEnrich = allItems.slice(0, enrichLimit);
       const cachedOverflowItems = allItems.slice(enrichLimit).map((item) => applyCachedContinueWatchingEnrichment(item));
-      const headItems = itemsToEnrich.slice(0, CW_IMMEDIATE_ENRICH_COUNT);
-      const tailItems = itemsToEnrich.slice(CW_IMMEDIATE_ENRICH_COUNT);
-
-      const enrichSingleItem = async (item, batchSaves) => {
-        // A superseded Home load must not keep enriching or writing cache entries.
-        if (shouldContinue && !shouldContinue()) {
-          return item;
-        }
-        if (isCloudContinueWatchingItem(item)) {
-          return {
-            ...item,
-            title: firstNonEmpty(item.title, item.name, item.contentId),
-            description: firstNonEmpty(item.description),
-            continueWatchingMetaResolved: true
-          };
-        }
-        const cachedItem = applyCachedContinueWatchingEnrichment(item);
-        // An episode id stored as a series content id can only be resolved by
-        // the media server, so check each server series once before trusting
-        // its cached enrichment.
-        const needsServerSeriesIdentity =
-          isSeriesTypeForContinueWatching(cachedItem.contentType || cachedItem.type) &&
-          isServerContentId(cachedItem.contentId) &&
-          cachedItem.serverSeriesIdentityChecked !== true;
-        if (!options?.forceRefreshMetadata && !needsServerSeriesIdentity && !needsContinueWatchingMetadataRefresh([cachedItem])) {
-          return cachedItem;
-        }
-        try {
-          let meta =
-            item.enrichedMeta ||
-            (await this.fetchMetaForContinueWatching(item.contentType || "movie", item.contentId, options?.metaTimeoutMs || 1800, [
-              item.imdbId
-            ]));
-          const resolvedMeta = Boolean(meta);
-          if (!meta) {
-            meta = {
-              id: item.contentId,
-              type: item.contentType || "movie",
-              name: item.title || prettyId(item.contentId)
-            };
-          }
-          if (meta) {
-            const enrichedMeta = await this.enrichContinueWatchingMetaWithTmdb(meta, item);
-            const contentId = resolveContinueWatchingSeriesContentId(item.contentId, enrichedMeta);
-            const episodeEntry = findEpisodeEntry(enrichedMeta.videos, item.season, item.episode);
-            const runtimeMinutes = parseRuntimeMinutes(
-              episodeEntry?.runtimeMinutes ?? enrichedMeta.episodeRuntime ?? enrichedMeta.runtimeMinutes ?? enrichedMeta.runtime ?? 0
-            );
-            // Episode IMDb ratings are only shown in the Hero; keep inline/cached
-            // addon ratings here and resolve external episode ratings on demand
-            // when a Continue Watching series card is focused for the Hero.
-            const rawInlineEpisodeRating = isSeriesTypeForContinueWatching(item.contentType || item.type)
-              ? Number(episodeEntry?.imdbRating ?? item.episodeImdbRating ?? cachedItem.episodeImdbRating)
-              : NaN;
-            const episodeImdbRating = Number.isFinite(rawInlineEpisodeRating) && rawInlineEpisodeRating > 0 ? rawInlineEpisodeRating : null;
-            const enriched = {
-              ...item,
-              contentId,
-              title: enrichedMeta.name || prettyId(item.contentId),
-              landscapePoster:
-                enrichedMeta.landscapePoster || enrichedMeta.thumbnail || enrichedMeta.backdrop || enrichedMeta.background || null,
-              episodeThumbnail: episodeEntry?.thumbnail || enrichedMeta.episodeThumbnail || item.episodeThumbnail || null,
-              poster: enrichedMeta.poster || enrichedMeta.thumbnail || enrichedMeta.background || enrichedMeta.backdrop || null,
-              background: enrichedMeta.background || enrichedMeta.backdrop || enrichedMeta.thumbnail || enrichedMeta.poster || null,
-              backdrop: enrichedMeta.backdrop || enrichedMeta.background || null,
-              thumbnail: enrichedMeta.thumbnail || enrichedMeta.poster || null,
-              logo: enrichedMeta.logo || null,
-              description: enrichedMeta.description || "",
-              releaseInfo: enrichedMeta.releaseInfo || "",
-              imdbRating: resolveImdbRating(enrichedMeta),
-              episodeImdbRating,
-              genres: Array.isArray(enrichedMeta.genres) ? enrichedMeta.genres : [],
-              runtimeMinutes,
-              durationMs:
-                Number(item.durationMs || 0) > 0
-                  ? Number(item.durationMs || 0)
-                  : runtimeMinutes > 0
-                    ? Math.round(runtimeMinutes * 60000)
-                    : 0,
-              ageRating: firstNonEmpty(enrichedMeta.ageRating, enrichedMeta.age_rating),
-              status: firstNonEmpty(enrichedMeta.status),
-              language: firstNonEmpty(enrichedMeta.language),
-              country: firstNonEmpty(enrichedMeta.country),
-              episodeTitle: firstNonEmpty(enrichedMeta.episodeTitle, episodeEntry?.title, item.episodeTitle, item.subtitle),
-              episodeDescription: firstNonEmpty(
-                enrichedMeta.episodeDescription,
-                episodeEntry?.overview,
-                item.episodeDescription,
-                item.episode_description
-              ),
-              continueWatchingMetaResolved: true,
-              serverSeriesIdentityChecked:
-                resolvedMeta && isServerContentId(item.contentId) ? true : cachedItem.serverSeriesIdentityChecked === true
-            };
-            batchSaves.push(enriched);
-            return enriched;
-          }
-        } catch (error) {
-          console.warn("Continue watching enrichment failed", error);
-        }
-        return {
-          ...cachedItem,
-          title: firstNonEmpty(cachedItem.title, cachedItem.name),
-          landscapePoster: cachedItem.landscapePoster || cachedItem.thumbnail || cachedItem.backdrop || cachedItem.background || null,
-          episodeThumbnail: cachedItem.episodeThumbnail || null,
-          poster: cachedItem.poster || cachedItem.thumbnail || null,
-          background: cachedItem.background || cachedItem.backdrop || cachedItem.poster || null,
-          backdrop: cachedItem.backdrop || cachedItem.background || null,
-          thumbnail: cachedItem.thumbnail || cachedItem.poster || null,
-          logo: cachedItem.logo || null,
-          description: cachedItem.description || "",
-          releaseInfo: cachedItem.releaseInfo || "",
-          genres: Array.isArray(cachedItem.genres) ? cachedItem.genres : [],
-          runtimeMinutes: Number(cachedItem.runtimeMinutes ?? cachedItem.runtime ?? 0) || 0,
-          ageRating: firstNonEmpty(cachedItem.ageRating, cachedItem.age_rating),
-          status: firstNonEmpty(cachedItem.status),
-          language: firstNonEmpty(cachedItem.language),
-          country: firstNonEmpty(cachedItem.country),
-          episodeTitle: firstNonEmpty(cachedItem.episodeTitle, cachedItem.subtitle)
-        };
-      };
-
-      const enrichInProgressList = async () => {
-        const headSaves = [];
-        const enrichedHead = await mapWithConcurrency(headItems, CW_MAX_ENRICHMENT_CONCURRENCY, (item) =>
-          enrichSingleItem(item, headSaves)
-        );
-        if (headSaves.length && (!shouldContinue || shouldContinue())) {
-          saveContinueWatchingEnrichments(headSaves);
-        }
-        if (typeof options?.onHeadReady === "function" && (!shouldContinue || shouldContinue()) && enrichedHead.length) {
-          try {
-            const partialInProgress = dedupeContinueWatchingInProgress([
-              ...enrichedHead,
-              ...tailItems.map((item) => applyCachedContinueWatchingEnrichment(item)),
-              ...cachedOverflowItems
-            ]);
-            options.onHeadReady(partialInProgress);
-          } catch (error) {
-            console.warn("Continue watching partial publish failed", error);
-          }
-        }
-        if (!tailItems.length) {
-          return enrichedHead;
-        }
-        const enrichedAll = [...enrichedHead];
-        const tailSaves = [];
-        for (let offset = 0; offset < tailItems.length; offset += CW_BACKGROUND_ENRICH_CHUNK_SIZE) {
-          const isQuiet = await waitForContinueWatchingBackgroundQuiet(this, shouldContinue, options);
-          if (!isQuiet) {
-            enrichedAll.push(...tailItems.slice(offset));
-            break;
-          }
-          const chunk = tailItems.slice(offset, offset + CW_BACKGROUND_ENRICH_CHUNK_SIZE);
-          const enrichedChunk = await mapWithConcurrency(chunk, CW_MAX_ENRICHMENT_CONCURRENCY, (item) => enrichSingleItem(item, tailSaves));
-          enrichedAll.push(...enrichedChunk);
-        }
-        if (tailSaves.length && (!shouldContinue || shouldContinue())) {
-          saveContinueWatchingEnrichments(tailSaves);
-        }
-        return enrichedAll;
-      };
-
       const [enrichedInProgressItems, nextUpItems] = await Promise.all([
-        enrichInProgressList(),
+        mapWithConcurrency(itemsToEnrich, CW_MAX_ENRICHMENT_CONCURRENCY, async (item) => {
+          // A superseded Home load must not keep enriching or writing cache entries.
+          if (shouldContinue && !shouldContinue()) {
+            return item;
+          }
+          if (isCloudContinueWatchingItem(item)) {
+            return {
+              ...item,
+              title: firstNonEmpty(item.title, item.name, item.contentId),
+              description: firstNonEmpty(item.description),
+              continueWatchingMetaResolved: true
+            };
+          }
+          const cachedItem = applyCachedContinueWatchingEnrichment(item);
+          // An episode id stored as a series content id can only be resolved by
+          // the media server, so check each server series once before trusting
+          // its cached enrichment.
+          const needsServerSeriesIdentity =
+            isSeriesTypeForContinueWatching(cachedItem.contentType || cachedItem.type) &&
+            isServerContentId(cachedItem.contentId) &&
+            cachedItem.serverSeriesIdentityChecked !== true;
+          if (!options?.forceRefreshMetadata && !needsServerSeriesIdentity && !needsContinueWatchingMetadataRefresh([cachedItem])) {
+            return cachedItem;
+          }
+          try {
+            let meta =
+              item.enrichedMeta ||
+              (await this.fetchMetaForContinueWatching(item.contentType || "movie", item.contentId, options?.metaTimeoutMs || 1800, [
+                item.imdbId
+              ]));
+            const resolvedMeta = Boolean(meta);
+            if (!meta) {
+              meta = {
+                id: item.contentId,
+                type: item.contentType || "movie",
+                name: item.title || prettyId(item.contentId)
+              };
+            }
+            if (meta) {
+              const enrichedMeta = await this.enrichContinueWatchingMetaWithTmdb(meta, item);
+              const contentId = resolveContinueWatchingSeriesContentId(item.contentId, enrichedMeta);
+              const episodeEntry = findEpisodeEntry(enrichedMeta.videos, item.season, item.episode);
+              const runtimeMinutes = parseRuntimeMinutes(
+                episodeEntry?.runtimeMinutes ?? enrichedMeta.episodeRuntime ?? enrichedMeta.runtimeMinutes ?? enrichedMeta.runtime ?? 0
+              );
+              // Episode IMDb ratings are only shown in the Hero; keep inline/cached
+              // addon ratings here and resolve external episode ratings on demand
+              // when a Continue Watching series card is focused for the Hero.
+              const rawInlineEpisodeRating = isSeriesTypeForContinueWatching(item.contentType || item.type)
+                ? Number(episodeEntry?.imdbRating ?? item.episodeImdbRating ?? cachedItem.episodeImdbRating)
+                : NaN;
+              const episodeImdbRating =
+                Number.isFinite(rawInlineEpisodeRating) && rawInlineEpisodeRating > 0 ? rawInlineEpisodeRating : null;
+              const enriched = {
+                ...item,
+                contentId,
+                title: enrichedMeta.name || prettyId(item.contentId),
+                landscapePoster:
+                  enrichedMeta.landscapePoster || enrichedMeta.thumbnail || enrichedMeta.backdrop || enrichedMeta.background || null,
+                episodeThumbnail: episodeEntry?.thumbnail || enrichedMeta.episodeThumbnail || item.episodeThumbnail || null,
+                poster: enrichedMeta.poster || enrichedMeta.thumbnail || enrichedMeta.background || enrichedMeta.backdrop || null,
+                background: enrichedMeta.background || enrichedMeta.backdrop || enrichedMeta.thumbnail || enrichedMeta.poster || null,
+                backdrop: enrichedMeta.backdrop || enrichedMeta.background || null,
+                thumbnail: enrichedMeta.thumbnail || enrichedMeta.poster || null,
+                logo: enrichedMeta.logo || null,
+                description: enrichedMeta.description || "",
+                releaseInfo: enrichedMeta.releaseInfo || "",
+                imdbRating: resolveImdbRating(enrichedMeta),
+                episodeImdbRating,
+                genres: Array.isArray(enrichedMeta.genres) ? enrichedMeta.genres : [],
+                runtimeMinutes,
+                durationMs:
+                  Number(item.durationMs || 0) > 0
+                    ? Number(item.durationMs || 0)
+                    : runtimeMinutes > 0
+                      ? Math.round(runtimeMinutes * 60000)
+                      : 0,
+                ageRating: firstNonEmpty(enrichedMeta.ageRating, enrichedMeta.age_rating),
+                status: firstNonEmpty(enrichedMeta.status),
+                language: firstNonEmpty(enrichedMeta.language),
+                originalLanguage: firstNonEmpty(enrichedMeta.originalLanguage, enrichedMeta.original_language, item.originalLanguage),
+                country: firstNonEmpty(enrichedMeta.country),
+                episodeTitle: firstNonEmpty(enrichedMeta.episodeTitle, episodeEntry?.title, item.episodeTitle, item.subtitle),
+                episodeDescription: firstNonEmpty(
+                  enrichedMeta.episodeDescription,
+                  episodeEntry?.overview,
+                  item.episodeDescription,
+                  item.episode_description
+                ),
+                continueWatchingMetaResolved: true,
+                serverSeriesIdentityChecked:
+                  resolvedMeta && isServerContentId(item.contentId) ? true : cachedItem.serverSeriesIdentityChecked === true
+              };
+              pendingEnrichmentSaves.push(enriched);
+              return enriched;
+            }
+          } catch (error) {
+            console.warn("Continue watching enrichment failed", error);
+          }
+          return {
+            ...cachedItem,
+            title: firstNonEmpty(cachedItem.title, cachedItem.name),
+            landscapePoster: cachedItem.landscapePoster || cachedItem.thumbnail || cachedItem.backdrop || cachedItem.background || null,
+            episodeThumbnail: cachedItem.episodeThumbnail || null,
+            poster: cachedItem.poster || cachedItem.thumbnail || null,
+            background: cachedItem.background || cachedItem.backdrop || cachedItem.poster || null,
+            backdrop: cachedItem.backdrop || cachedItem.background || null,
+            thumbnail: cachedItem.thumbnail || cachedItem.poster || null,
+            logo: cachedItem.logo || null,
+            description: cachedItem.description || "",
+            releaseInfo: cachedItem.releaseInfo || "",
+            genres: Array.isArray(cachedItem.genres) ? cachedItem.genres : [],
+            runtimeMinutes: Number(cachedItem.runtimeMinutes ?? cachedItem.runtime ?? 0) || 0,
+            ageRating: firstNonEmpty(cachedItem.ageRating, cachedItem.age_rating),
+            status: firstNonEmpty(cachedItem.status),
+            language: firstNonEmpty(cachedItem.language),
+            originalLanguage: firstNonEmpty(cachedItem.originalLanguage, cachedItem.original_language),
+            country: firstNonEmpty(cachedItem.country),
+            episodeTitle: firstNonEmpty(cachedItem.episodeTitle, cachedItem.subtitle)
+          };
+        }),
         (async () => {
           if (shouldContinue && !shouldContinue()) {
             return [];
@@ -425,12 +389,14 @@ export function createHomeScreenMethods27() {
             inProgressItems: allItems,
             nextUpProgressCandidates: options?.nextUpProgressCandidates || [],
             watchedItems: options?.watchedItems || [],
-            shouldContinue,
-            backgroundQuietMs: options?.backgroundQuietMs,
-            backgroundPollMs: options?.backgroundPollMs
+            unresolvedContentIds: options?.unresolvedNextUpContentIds
           });
         })()
       ]);
+
+      if (pendingEnrichmentSaves.length && (!shouldContinue || shouldContinue())) {
+        saveContinueWatchingEnrichments(pendingEnrichmentSaves);
+      }
 
       const inProgressItems = dedupeContinueWatchingInProgress([...enrichedInProgressItems, ...cachedOverflowItems]);
       const inProgressSeriesIds = new Set(
@@ -553,10 +519,6 @@ export function createHomeScreenMethods27() {
           const numeric = Number(rating);
           const resolvedRating = Number.isFinite(numeric) && numeric > 0 ? numeric : null;
           this._cwHeroEpisodeRatingResolved.set(cacheKey, resolvedRating);
-          if (this._cwHeroEpisodeRatingResolved.size > 64) {
-            const oldestKey = this._cwHeroEpisodeRatingResolved.keys().next().value;
-            this._cwHeroEpisodeRatingResolved.delete(oldestKey);
-          }
           if (resolvedRating == null) {
             return null;
           }
@@ -573,6 +535,10 @@ export function createHomeScreenMethods27() {
       return lookupPromise;
     },
     pickHeroItem(rows) {
+      // Classic and Grid have no hero without a selected title, as on Android.
+      if (this.layoutMode !== "modern") {
+        return null;
+      }
       for (const row of rows) {
         const first = row.result?.data?.items?.[0];
         if (first) {
@@ -582,80 +548,70 @@ export function createHomeScreenMethods27() {
       return null;
     },
     collectHeroCandidates(rows) {
-      const flat = [];
-      const selectedKeys = new Set(this.layoutPrefs?.heroCatalogKeys || []);
-      const eligibleRows = selectedKeys.size ? (rows || []).filter((row) => selectedKeys.has(String(row?.homeCatalogKey || ""))) : rows;
-      eligibleRows.forEach((row) => {
-        (row?.result?.data?.items || []).slice(0, 4).forEach((item) => {
-          const normalized = normalizeHomeRowItem(row, item);
-          if (!normalized?.id || flat.some((entry) => entry.id === normalized.id)) {
-            return;
-          }
-          flat.push(normalized);
-        });
-      });
-      return flat.slice(0, 10);
+      // The Modern hero follows the focused card and starts from the first one.
+      if (this.layoutMode === "modern") {
+        return [this.pickHeroItem(rows)].filter(Boolean);
+      }
+      const selected = selectHeroItems(rows, this.heroOnlyRows, this.layoutPrefs?.heroCatalogKeys, this.heroItemOrder);
+      // Android keeps the order between updates only while TMDB enriches the hero.
+      this.heroItemOrder = isHeroTmdbEnabled() ? selected.map(({ item }) => String(item.id)) : [];
+      return selected.map(({ row, item }) => normalizeHomeRowItem(row, item));
     },
-    async enrichHero(baseHero = null) {
-      const nextBaseHero = baseHero || this.pickHeroItem(this.rows);
-      const hero = isCollectionFolderItem(nextBaseHero)
-        ? normalizeCollectionFolderItem(nextBaseHero)
-        : normalizeCatalogItem(nextBaseHero, "movie");
-      if (!hero) {
-        this.heroItem = null;
+    refreshHeroCandidates() {
+      this.heroCandidates = this.collectHeroCandidates(this.rows);
+      if (this.layoutMode === "modern") {
+        this.heroItem = this.heroItem || this.pickInitialHero();
         return;
       }
-
-      if (isCollectionFolderItem(hero)) {
-        this.heroItem = hero;
+      // Android keeps the slide position when the titles change, not the title.
+      this.heroIndex = Math.max(0, Math.min(Number(this.heroIndex || 0), this.heroCandidates.length - 1));
+      const shown = this.heroCandidates[this.heroIndex] || null;
+      if (this.heroItem?.id !== shown?.id) {
+        this.heroItem = shown && this.getEnrichedHero(shown);
+      }
+    },
+    getEnrichedHero(hero) {
+      const enriched = this.heroEnrichments?.get(heroEnrichmentKey(hero))?.hero;
+      return enriched && hero.mdbListRatings ? { ...enriched, mdbListRatings: hero.mdbListRatings } : enriched || hero;
+    },
+    enrichHeroTitle(hero) {
+      if (isCollectionFolderItem(hero) || !isHeroTmdbEnabled()) {
+        return Promise.resolve(hero);
+      }
+      const key = heroEnrichmentKey(hero);
+      const enrichments = (this.heroEnrichments = this.heroEnrichments || new Map());
+      if (!enrichments.has(key)) {
+        const entry = {};
+        entry.promise = fetchEnrichedHero(hero).then((enriched) => {
+          if (enriched) {
+            entry.hero = enriched;
+          } else {
+            enrichments.delete(key);
+          }
+          return enriched || hero;
+        });
+        enrichments.set(key, entry);
+      }
+      return enrichments.get(key).promise;
+    },
+    // Android enriches every hero title at once. Here the shown one goes first and the next one
+    // follows, so Home does not start seven large requests while its rows are loading.
+    async enrichShownHero() {
+      const hero = this.heroCandidates[this.heroIndex];
+      if (!hero || this.layoutMode === "modern") {
         return;
       }
-
-      const settings = TmdbSettingsStore.get();
-      const tmdbEnabledForCurrentLayout = settings.enabled && (this.layoutMode !== "modern" || settings.modernHomeEnabled);
-      if (!tmdbEnabledForCurrentLayout || !TMDB_API_KEY) {
-        this.heroItem = hero;
+      const enriched = await this.enrichHeroTitle(hero);
+      if (this.heroItem?.id !== hero.id || Router.getCurrent() !== "home") {
         return;
       }
-
-      try {
-        const tmdbId = await withTimeout(TmdbService.ensureTmdbId(hero.id, hero.type), 2200, null);
-        if (!tmdbId) {
-          this.heroItem = hero;
-          return;
-        }
-
-        const enriched = await withTimeout(
-          TmdbMetadataService.fetchEnrichment({
-            tmdbId,
-            contentType: hero.type,
-            language: settings.language,
-            includeCredits: false
-          }),
-          2400,
-          null
-        );
-
-        if (!enriched) {
-          this.heroItem = hero;
-          return;
-        }
-
-        this.heroItem = normalizeCatalogItem(
-          {
-            ...hero,
-            name: settings.useBasicInfo ? enriched.localizedTitle || hero.name : hero.name,
-            description: settings.useBasicInfo ? enriched.description || hero.description : hero.description,
-            background: settings.useArtwork ? enriched.backdrop || hero.background : hero.background,
-            poster: settings.useArtwork ? enriched.poster || hero.poster : hero.poster,
-            logo: settings.useArtwork ? enriched.logo : hero.logo,
-            genres: settings.useBasicInfo ? enriched.genres || hero.genres : hero.genres
-          },
-          hero.type || "movie"
-        );
-      } catch (error) {
-        console.warn("Hero TMDB enrichment failed", error);
-        this.heroItem = hero;
+      if (this.heroItem !== enriched) {
+        this.heroItem = { ...enriched, mdbListRatings: this.heroItem.mdbListRatings };
+        this.applyHeroToDom();
+      }
+      const next = this.heroCandidates[this.heroIndex + 1] || this.heroCandidates[0];
+      if (next && next.id !== hero.id) {
+        void this.enrichHeroTitle(next);
       }
     },
     openDetailFromNode(node) {

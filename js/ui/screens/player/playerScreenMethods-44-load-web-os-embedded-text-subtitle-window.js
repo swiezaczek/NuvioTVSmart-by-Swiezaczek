@@ -1,8 +1,9 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 // The issue reproduced successful windows up to 22.4 s late; include another retry interval.
 const WEBOS_EMBEDDED_TEXT_SUBTITLE_HTML_RECOVERY_GRACE_SECONDS = 30;
+// The service refuses these windows by size, so the same request never succeeds.
+const TOO_LARGE_WINDOW_CODES = ["TEXT_WINDOW_TOO_LARGE", "TEXT_ASS_WINDOW_TOO_LARGE"];
 
 export function shouldPreserveWebOsEmbeddedHtmlSubtitleRenderer({
   hasExistingWebOsRenderer,
@@ -61,13 +62,14 @@ export function createPlayerScreenMethods44() {
       const sourceUrl = this.getTrackProbeUrl();
       const sourceTrackId = Number(track?.sourceTrackId);
       const sourceTrackOrdinal = Number(track?.sourceTrackOrdinal);
-      const isTizenSubRipFallback = isTizenSubRipEmbeddedSubtitleTrack(track);
       const isTizenExtractorTrack = isTizenEmbeddedTextExtractorTrack(track);
       const hasValidTrackSelector = isTizenExtractorTrack
         ? Number.isFinite(sourceTrackOrdinal) && sourceTrackOrdinal >= 0
         : Number.isFinite(sourceTrackId) && sourceTrackId > 0;
       if (
-        (!Environment.isWebOS() && !isTizenEmbeddedTextSubtitleFallbackTrack(track) && !isTizenEmbeddedTextExtractorTrack(track)) ||
+        (!Environment.extractsEmbeddedSubtitles() &&
+          !isTizenEmbeddedTextSubtitleFallbackTrack(track) &&
+          !isTizenEmbeddedTextExtractorTrack(track)) ||
         !track ||
         !sourceUrl ||
         !hasValidTrackSelector ||
@@ -100,7 +102,7 @@ export function createPlayerScreenMethods44() {
           return false;
         }
 
-        if (isTx3gSubtitleTrack(track)) {
+        if (isTx3gSubtitleTrack(track) || isTizenAssEmbeddedSubtitleTrack(track)) {
           this.embeddedTextSubtitleSupportNotice = "";
           if (Environment.isTizen()) {
             track.supported = true;
@@ -149,7 +151,7 @@ export function createPlayerScreenMethods44() {
             // Claim webOS app ownership before the native-hide round trip so a
             // queued native refresh cannot re-enable the renderer in parallel.
             const wasUsingHtml = this.webOsEmbeddedTextSubtitleUsingHtml;
-            const canClaimWebOsAssOwnership = Environment.isWebOS();
+            const canClaimWebOsAssOwnership = Environment.extractsEmbeddedSubtitles();
             if (canClaimWebOsAssOwnership) {
               this.webOsEmbeddedTextSubtitleUsingAss = true;
               this.webOsEmbeddedTextSubtitleUsingHtml = false;
@@ -194,7 +196,7 @@ export function createPlayerScreenMethods44() {
         const shouldUseHtml =
           isTizenEmbeddedTextSubtitleFallbackTrack(track) ||
           isTizenAssTrack ||
-          (Environment.isWebOS() && this.subtitleRenderMode === "html") ||
+          (Environment.extractsEmbeddedSubtitles() && (!Environment.isWebOS() || this.subtitleRenderMode === "html")) ||
           this.webOsEmbeddedTextSubtitleUsingHtml ||
           Boolean(windowData.hasAssOverrideTags) ||
           (isAssTrack && cues.length > 0);
@@ -206,7 +208,7 @@ export function createPlayerScreenMethods44() {
           // Tizen uses a synchronous AVPlay render-mode switch; keep its
           // existing ordering while claiming ownership early on webOS, where
           // the native hide is asynchronous.
-          const canClaimWebOsHtmlOwnership = Environment.isWebOS();
+          const canClaimWebOsHtmlOwnership = Environment.extractsEmbeddedSubtitles();
           if (canClaimWebOsHtmlOwnership) {
             this.webOsEmbeddedTextSubtitleUsingHtml = true;
           }
@@ -254,7 +256,19 @@ export function createPlayerScreenMethods44() {
           const isTizenSubRipFallback = isTizenFallbackTrack && isTizenSubRipEmbeddedSubtitleTrack(track);
           const hasExistingRenderer =
             !windowRequestCompleted && (this.webOsEmbeddedTextSubtitleUsingAss || this.webOsEmbeddedTextSubtitleUsingHtml);
-          const hasExistingWebOsRenderer = Environment.isWebOS() && hasExistingRenderer;
+          if (TOO_LARGE_WINDOW_CODES.includes(error?.code)) {
+            // Skip only this part: the prefetch asks for the next bucket as
+            // soon as it starts, and the current cues stay until they end.
+            this.webOsEmbeddedTextSubtitleWindowStart = startSeconds;
+            this.webOsEmbeddedTextSubtitleWindowEnd =
+              startSeconds + EMBEDDED_TEXT_SUBTITLE_WINDOW_BUCKET_SECONDS + EMBEDDED_TEXT_SUBTITLE_PREFETCH_SECONDS;
+            if (hasExistingRenderer || isTizenAssFallback) {
+              this.webOsEmbeddedTextSubtitleWindowFailureCount = 0;
+              console.warn("Embedded text subtitle window skipped", { startSeconds, code: error.code });
+              return false;
+            }
+          }
+          const hasExistingWebOsRenderer = Environment.extractsEmbeddedSubtitles() && hasExistingRenderer;
           const hasExistingTizenRenderer = isTizenFallbackTrack && hasExistingRenderer;
           const transientFailureCount = hasExistingWebOsRenderer ? Number(this.webOsEmbeddedTextSubtitleWindowFailureCount || 0) + 1 : 0;
           // A Tizen first window has no renderer to preserve, so count these
@@ -307,7 +321,7 @@ export function createPlayerScreenMethods44() {
           ) {
             this.webOsEmbeddedTextSubtitleFallbackUnavailable = true;
           }
-          if (Environment.isWebOS() && !preserveExistingWebOsRenderer) {
+          if (Environment.extractsEmbeddedSubtitles() && !preserveExistingWebOsRenderer) {
             this.webOsEmbeddedTextSubtitleUsingAss = false;
             this.webOsEmbeddedTextSubtitleUsingHtml = false;
             this.clearHtmlSubtitleOverlay();

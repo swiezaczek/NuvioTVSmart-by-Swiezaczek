@@ -30,6 +30,8 @@ export function createHomeScreenMethods18() {
       }
       this.cancelPendingDeferredTrailerMounts?.();
       this.refreshPendingHomeTrailerCleanup();
+      this.completeHomeRowsAround?.(target);
+      this.endedHeroTrailerKey = "";
       const focusStart = HOME_PERF_DEBUG ? homePerfNow() : 0;
       const scrollAdjustments = this.getExpandedPosterScrollAdjustments(current, target, direction);
       const isVerticalMove = direction === "up" || direction === "down";

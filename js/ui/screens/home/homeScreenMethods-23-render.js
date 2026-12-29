@@ -1,8 +1,10 @@
+import { renderClassicFocusBackdrop, syncClassicFocusGradient } from "./classicFocusGradient.js";
 import { posterLabelsEnabledForLayout } from "../../../data/local/layoutPreferences.js";
 import { ensureHeroMdbListRatings } from "./homeHeroMdbListLoad.js";
 import * as internals from "./homeScreenContext.js";
 import { hasMountedHomeDom, shouldRefreshHomeDomDerivedSetup, updateHomeDom } from "./homeDomUpdate.js";
 import { supportsHomeGridRowWindow } from "./homeRowWindow.js";
+import { HOME_COMPACT_CW_CARDS, selectCompactHomeRowKeys } from "./homeRowCompletion.js";
 import { hasMarkedFirstHomePaint, markFirstHomePaint } from "../../../core/diagnostics/bootTiming.js";
 
 export function createHomeScreenMethods23() {
@@ -21,6 +23,7 @@ export function createHomeScreenMethods23() {
     homePerfNow,
     logHomePerf,
     renderHeroBackdropImage,
+    buildLegacyHomeSizingStyle,
     buildModernHomeSizingStyle,
     renderHomeLoadingState,
     shouldEnrichModernHero,
@@ -84,7 +87,12 @@ export function createHomeScreenMethods23() {
       const modernCarouselHasContent = this.layoutMode === "modern" && Boolean(this.rows?.length || this.continueWatchingDisplay?.length);
       const showHeroSection = (modernCarouselHasContent || Boolean(this.layoutPrefs?.heroSectionEnabled)) && Boolean(heroItem);
       const modernLandscapePostersEnabled = this.layoutMode === "modern" && Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
-      const modernLandscapeLayoutClass = modernLandscapePostersEnabled ? " home-modern-landscape-posters" : "";
+      const legacyLandscapePostersEnabled = this.layoutMode !== "modern" && Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
+      const modernLandscapeLayoutClass = modernLandscapePostersEnabled
+        ? " home-modern-landscape-posters"
+        : legacyLandscapePostersEnabled
+          ? " home-landscape-posters"
+          : "";
       const modernHeroFullScreenBackdropClass =
         this.layoutMode === "modern" && Boolean(this.layoutPrefs?.modernHeroFullScreenBackdropEnabled)
           ? " home-modern-fullscreen-backdrop"
@@ -99,7 +107,9 @@ export function createHomeScreenMethods23() {
       const posterExpandClass = this.layoutPrefs?.focusedPosterBackdropExpandEnabled ? " home-poster-expand-enabled" : "";
       const layoutClass = `home-layout-${this.layoutMode}${posterExpandClass}${modernLandscapeLayoutClass}${modernHeroFullScreenBackdropClass}${modernSidebarLayoutClass}${depthClass}${classicGradientClass}`;
       const sizingStyle = [
-        this.layoutMode === "modern" ? buildModernHomeSizingStyle(this.layoutPrefs) : "",
+        this.layoutMode === "modern"
+          ? buildModernHomeSizingStyle(this.layoutPrefs)
+          : buildLegacyHomeSizingStyle(this.layoutPrefs, this.layoutMode),
         `--card-depth-edge:${Number(this.layoutPrefs?.cardDepthEdgeStrength ?? 28) / 100}`,
         `--card-depth-sheen:${Number(this.layoutPrefs?.cardDepthSheenStrength ?? 10) / 100}`,
         `--card-depth-coverage:${Number(this.layoutPrefs?.cardDepthEdgeCoverage ?? 0)}%`
@@ -134,9 +144,6 @@ export function createHomeScreenMethods23() {
           : String(focusState?.rowKey || "") === "upcoming_section"
             ? continueWatchingRows.main.length + Math.max(0, Number(focusState?.itemIndex || 0))
             : -1;
-      const mountedContinueWatchingCount = canUpdateInPlace
-        ? Number(this.navModel?.rowNodesByRowKey?.get?.("continue_watching")?.length || 0)
-        : 0;
       const continueWatchingRenderLimit = !continueWatchingEnabled
         ? 0
         : splitUpcomingEnabled
@@ -144,9 +151,8 @@ export function createHomeScreenMethods23() {
           : Math.min(
               Number(this.continueWatchingDisplay?.length || 0),
               Math.max(
-                this.getContinueWatchingRenderBatchSize(),
-                mountedContinueWatchingCount,
-                continueWatchingFocusIndex >= 0 ? continueWatchingFocusIndex + 1 + 4 : 0
+                this.layoutMode === "modern" && this.homeCwCompact ? HOME_COMPACT_CW_CARDS : this.getContinueWatchingRenderBatchSize(),
+                continueWatchingFocusIndex >= 0 ? continueWatchingFocusIndex + 1 : 0
               )
             );
       const focusedPosterFlowConfig = this.getFocusedPosterFlowConfig(this.layoutPrefs || {});
@@ -184,21 +190,27 @@ export function createHomeScreenMethods23() {
       let modernLayoutPayload = null;
       let legacyRowsPayload = null;
 
-      if (this.isInitialHomeLoading) {
+      const homeGateReleased = this.updateHomeStableGate();
+      if (!homeGateReleased) {
         const bootGuard = globalThis.NuvioBootGuard;
         mainContentMarkup = bootGuard?.isSplashVisible() && bootGuard.isStartupSplashEnabled?.() !== false ? "" : renderHomeLoadingState();
         this.catalogSeeAllMap = new Map();
       } else if (this.layoutMode === "modern") {
-        let mountedRowItemCounts = null;
-        if (canUpdateInPlace && this.navModel?.rowNodesByRowKey?.size) {
-          mountedRowItemCounts = new Map();
-          this.navModel.rowNodesByRowKey.forEach((nodes, key) => {
-            if (Array.isArray(nodes) && nodes.length) {
-              mountedRowItemCounts.set(key, nodes.length);
-            }
-          });
-        }
+        this.homeCompletedRowKeys = this.homeCompletedRowKeys || new Set();
+        const compactRowKeys = selectCompactHomeRowKeys(
+          this.rows || [],
+          // With the menu or a dialog open the viewport stays on the last card.
+          focusState?.rowKey || this.lastMainFocus?.dataset?.navRowKey || "",
+          this.homeCompletedRowKeys
+        );
+        (this.rows || []).forEach((row) => {
+          if (!compactRowKeys.has(String(row.homeCatalogKey || ""))) {
+            this.homeCompletedRowKeys.add(String(row.homeCatalogKey || ""));
+          }
+        });
+        this.homeCompactRowKeys = compactRowKeys;
         modernLayoutPayload = renderModernHomeLayout({
+          compactRowKeys,
           rows: this.rows,
           heroItem,
           heroCandidates: this.heroCandidates,
@@ -228,10 +240,10 @@ export function createHomeScreenMethods23() {
           watchedTitleIds: this.watchedTitleIds,
           rowMarkupCache: (this.rowMarkupCache = this.rowMarkupCache || new WeakMap()),
           mountedRowMarkups: canUpdateInPlace ? this.renderedRowMarkups : null,
-          mountedRowItemCounts,
           escapeHtml,
           escapeAttribute
         });
+        this.homeRowRenderContext = modernLayoutPayload.rowContext;
         this.catalogSeeAllMap = modernLayoutPayload.catalogSeeAllMap;
         mainContentMarkup = modernLayoutPayload.markup;
       } else {
@@ -268,6 +280,7 @@ export function createHomeScreenMethods23() {
           expandFocusedPoster: false,
           rowItemLimit: classicCatalogRowItemLimit,
           gridMaxDisplayItems,
+          preferLandscapePosters: legacyLandscapePostersEnabled,
           watchedTitleIds: this.watchedTitleIds,
           mountedRowMarkups: canUpdateInPlace ? this.renderedRowMarkups : null
         });
@@ -303,7 +316,7 @@ export function createHomeScreenMethods23() {
               expanded: Boolean(this.sidebarExpanded),
               pillIconOnly: Boolean(this.pillIconOnly)
             })}
-
+            ${classicGradientClass ? renderClassicFocusBackdrop() : ""}
             <main class="home-main home-screen-main">
               <div class="home-route-content${routeEnterClass}">
                 ${mainContentMarkup}
@@ -330,12 +343,7 @@ export function createHomeScreenMethods23() {
         if (!canUpdateInPlace) {
           this.cancelModernCameraFollow({ stopAnimations: true });
           this.cancelFocusedPosterFlow();
-          this.cancelHomeLazyImageDirectCommits?.({ restorePending: false });
-          this.clearHomeTrailerLayers();
           this.expandedPosterNode = null;
-          if (Object.prototype.hasOwnProperty.call(this, "activeExpandedPosterCards")) {
-            this.activeExpandedPosterCards?.clear?.();
-          }
           this.hydratedHomeLazyRows = null;
           this.homeLazyImageEntriesByRow = null;
           this.homeLazyImageEntriesIndexRef = null;
@@ -370,6 +378,12 @@ export function createHomeScreenMethods23() {
             setTimeout(() => markFirstHomePaint(), 0);
           }
         }
+      }
+      // Android drops the startup splash in the composition that draws Home: releasing it any earlier
+      // uncovers an empty Home until this commit. While the boot is active the router releases it.
+      const splashGuard = globalThis.NuvioBootGuard;
+      if (homeGateReleased && splashGuard?.isSplashVisible() && !splashGuard.isActive()) {
+        splashGuard.ready();
       }
       this.applyHeroDescriptionAutoScroll?.();
       this.homeGridColumnCount = null;
@@ -562,15 +576,13 @@ export function createHomeScreenMethods23() {
       if (this.layoutMode === "grid") {
         this.setupGridStickyHeader(showHeroSection);
       }
+      syncClassicFocusGradient(this, this.container?.querySelector(".home-main .focusable.focused"));
       this.startHeroRotation();
       if (this.layoutMode === "modern" && heroItem && shouldEnrichModernHero(heroItem)) {
         void this.enrichCurrentHeroAsync(heroItem);
       }
       this.homeRouteEnterPending = false;
       this.renderedLayoutMode = this.layoutMode;
-      if (!this.isInitialHomeLoading && this.hasLoadedOnce) {
-        this.hasPaintedInitialHomeContent = true;
-      }
       if (refreshDomDerivedSetup) {
         this.ensureHomeTruncationObservers();
         this.scheduleHomeTruncationUpdate();
@@ -580,6 +592,9 @@ export function createHomeScreenMethods23() {
         this.scheduleHomeLazyImageHydration(null, { refreshIndex: true });
       }
       this.scheduleReturnFocusRestore();
+      if (homeGateReleased && this.layoutMode === "modern") {
+        this.scheduleHomeRowCompletion?.();
+      }
       const mountedRows = Number(this.navModel?.rows?.length || 0);
       const mountedCards = Number((this.navModel?.rows || []).reduce((total, rowNodes) => total + rowNodes.length, 0));
       logHomePerf("render", {

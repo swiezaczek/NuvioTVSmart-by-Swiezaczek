@@ -38,12 +38,14 @@
  *     buttons: [
  *       { label: 'Edit',    key: 'edit',   onAction: () => {} },
  *       { label: 'Delete',  key: 'delete', danger: true, onAction: () => {} },
+ *       { label: 'Playing', key: 'playing', disabled: true },
  *     ]
  *   });
  *   dialog.mount(document.body);   // appends backdrop+dialog to element
  *   dialog.destroy();              // animated exit then removes from DOM
  */
 
+import { contentTextDirection } from "../../core/util/contentTextDirection.js";
 import { focusWithoutScroll } from "../navigation/focusWithoutScroll.js";
 
 function formatDialogMaxWidth(value) {
@@ -59,6 +61,12 @@ function formatDialogMaxWidth(value) {
 // 878px, which is 45.73vw of the 1920px design canvas. Dialogs Android opens with
 // usePlatformDefaultWidth = false keep their nominal width.
 const PLATFORM_DEFAULT_WIDTH_CAP_VW = 45.73;
+
+// Android episodeOverlayTitleStyle / episodeOverlayDescriptionStyle: longer text, smaller style.
+function overlaySizeClass(text, limits) {
+  const step = limits.filter((limit) => text.length > limit).length;
+  return step ? ` is-long-${step}` : "";
+}
 
 export class NuvioDialog {
   constructor({
@@ -161,7 +169,7 @@ export class NuvioDialog {
     backdrop.className = "nuvio-dialog-backdrop";
     backdrop.setAttribute("aria-modal", "true");
     backdrop.setAttribute("role", "dialog");
-    if (this.backdropImageUrl) {
+    if (this.backdropImageUrl && !this.fullscreen) {
       const art = document.createElement("img");
       art.className = `nuvio-dialog-backdrop-art${this.backdropImageBlur ? " is-blurred" : ""}`;
       art.src = this.backdropImageUrl;
@@ -214,18 +222,20 @@ export class NuvioDialog {
       }
       if (meta.childNodes.length) details.appendChild(meta);
       const heading = document.createElement("div");
-      heading.className = "nuvio-episode-overlay-title";
+      heading.className = `nuvio-episode-overlay-title${overlaySizeClass(this.overlayTitle, [40, 75, 120])}`;
       heading.textContent = this.overlayTitle;
+      heading.dir = contentTextDirection(this.overlayTitle);
       details.appendChild(heading);
       if (this.overlayDescription) {
         const desc = document.createElement("div");
-        desc.className = "nuvio-episode-overlay-description";
+        desc.className = `nuvio-episode-overlay-description${overlaySizeClass(this.overlayDescription, [240, 420, 700])}`;
         desc.textContent = this.overlayDescription;
+        desc.dir = contentTextDirection(this.overlayDescription);
         details.appendChild(desc);
       }
       panel.appendChild(details);
+      this.actionsClassName = "nuvio-episode-overlay-actions";
       const actions = document.createElement("div");
-      actions.className = "nuvio-episode-overlay-actions";
       panel.appendChild(actions);
       this._actionsEl = actions;
       backdrop.appendChild(panel);
@@ -344,6 +354,7 @@ export class NuvioDialog {
       el.appendChild(label);
       this._setButtonSelected(el, Boolean(btn.selected));
       el.dataset.key = btn.key || String(i);
+      el.disabled = Boolean(btn.disabled);
       el.addEventListener("click", (event) => {
         // A key held since before the menu opened can make the TV browser fire keyboard clicks
         // (detail 0) on the focused button; they are not a choice (Android waits for a fresh press).
@@ -446,6 +457,7 @@ export class NuvioDialog {
   _focusIndex(i) {
     if (this._buttonEls.length === 0) return;
     const clamped = Math.max(0, Math.min(i, this._buttonEls.length - 1));
+    if (this._buttonEls[clamped].disabled) return;
     this._focusedIndex = clamped;
     this._buttonEls.forEach((el, idx) => {
       el.classList.toggle("focused", idx === clamped);
@@ -529,7 +541,7 @@ export class NuvioDialog {
         return;
       }
       const btn = this.buttons[this._focusedIndex];
-      if (btn?.onAction) btn.onAction();
+      if (btn?.onAction && !btn.disabled) btn.onAction();
       return;
     }
   }

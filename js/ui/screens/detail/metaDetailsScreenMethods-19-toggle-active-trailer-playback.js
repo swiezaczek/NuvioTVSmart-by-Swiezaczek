@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
 import { shouldContinueTrailerInBackgroundOnBack } from "../../../core/detail/trailerBackPolicy.js";
 import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
@@ -304,6 +303,7 @@ export function createMetaDetailsScreenMethods19() {
           ${controlsMarkup}
         `;
       this.cacheTrailerRefs();
+      this.cropBackgroundTrailerLetterbox?.();
       const mountedVideo = this.trailerUiRefs?.video || null;
       if (mountedVideo) {
         mountedVideo.defaultMuted = true;

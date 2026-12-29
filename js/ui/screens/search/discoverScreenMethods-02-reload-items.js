@@ -1,17 +1,15 @@
-/* eslint-disable no-unused-vars */
+import { fitPosterGridColumns } from "../../components/posterGrid.js";
 import * as internals from "./discoverScreen.js";
 
 export function createDiscoverScreenMethods02() {
   const { Router, ScreenUtils, catalogRepository, focusWithoutAutoScroll, formatAddonTypeLabel, formatGenreLabel, t } = internals;
 
   return {
-    async reloadItems({ suppressLoadingRender = false, preserveExistingItems = false, partialRender = false } = {}) {
+    async reloadItems({ partialRender = false } = {}) {
       const selectedCatalog = this.getSelectedCatalog();
       // Like Android cancelling discoverJob on reset: a filter change must
       // discard responses still in flight for the previous selection.
       this.discoverRequestToken = (this.discoverRequestToken || 0) + 1;
-      this._discoverRenderedGridState = null;
-      this.invalidateNavRowCache?.();
       this.captureViewState();
       this.nextSkip = 0;
       this.hasMore = true;
@@ -21,12 +19,7 @@ export function createDiscoverScreenMethods02() {
       this.lastFocusedDiscoverItemId = "";
       this.pendingRestoreFocus = false;
       this.savedScrollTop = 0;
-      if (!preserveExistingItems) {
-        this.items = [];
-      }
-      if (!suppressLoadingRender && !this.suppressInitialLoadingRenders) {
-        this.requestRender();
-      }
+      this.items = [];
       if (!selectedCatalog) {
         this.loading = false;
         this.hasMore = false;
@@ -42,18 +35,10 @@ export function createDiscoverScreenMethods02() {
       this.loading = false;
       await this.loadNextPage({
         restoreFocusToGrid: false,
-        suppressLoadingRender,
-        replaceExistingItems: preserveExistingItems,
         partialRender
       });
     },
-    async loadNextPage({
-      restoreFocusToGrid = true,
-      preserveViewport = false,
-      suppressLoadingRender = false,
-      replaceExistingItems = false,
-      partialRender = false
-    } = {}) {
+    async loadNextPage({ restoreFocusToGrid = true, preserveViewport = false, partialRender = false } = {}) {
       if (this.loading || !this.hasMore) {
         return;
       }
@@ -75,7 +60,9 @@ export function createDiscoverScreenMethods02() {
       this.captureViewState();
       this.pendingRestoreFocus = Boolean(restoreFocusToGrid);
       this.preserveViewportOnNextRender = Boolean(preserveViewport);
-      if (!suppressLoadingRender && !preserveViewport && !this.suppressInitialLoadingRenders) {
+      if (partialRender) {
+        this.updateRenderedDiscoverResults();
+      } else if (!preserveViewport && !this.suppressInitialLoadingRenders) {
         this.requestRender();
       }
 
@@ -102,9 +89,12 @@ export function createDiscoverScreenMethods02() {
       if (result.status !== "success") {
         this.loading = false;
         this.hasMore = false;
-        this.preserveViewportOnNextRender = Boolean(preserveViewport && this.items.length > 0);
+        this.preserveViewportOnNextRender = false;
         this.suppressInitialLoadingRenders = false;
-        if (partialRender || preserveViewport) {
+        if (preserveViewport && this.appendRenderedDiscoverCards()) {
+          return;
+        }
+        if (partialRender) {
           this.updateRenderedDiscoverResults();
         } else {
           this.requestRender();
@@ -114,11 +104,6 @@ export function createDiscoverScreenMethods02() {
 
       const incoming = Array.isArray(result?.data?.items) ? result.data.items : [];
       let addedCount = 0;
-      if (replaceExistingItems) {
-        this.items = [];
-      } else if (!this.items.length) {
-        this.items = [];
-      }
       const reportedNextSkip = Number(result?.data?.nextSkip);
       if (incoming.length || (selectedCatalog.supportsSkip !== false && result?.data?.hasMore)) {
         const seen = new Set(this.items.map((item) => item.id));
@@ -142,16 +127,21 @@ export function createDiscoverScreenMethods02() {
         this.lastFocusedDiscoverItemId = String(this.items[0].id);
       }
       this.pendingRestoreFocus = Boolean(restoreFocusToGrid);
-      this.preserveViewportOnNextRender = Boolean(preserveViewport && (addedCount > 0 || !this.hasMore));
+      this.preserveViewportOnNextRender = Boolean(preserveViewport && addedCount > 0);
       this.suppressInitialLoadingRenders = false;
+      const appended = preserveViewport && this.appendRenderedDiscoverCards();
       void this.refreshWatchedTitleIds(this.items).then(() => {
-        if (token === this.loadToken && requestToken === this.discoverRequestToken && Router.getCurrent() === "discover") {
-          if (!this.updateRenderedWatchedBadges()) {
-            this.requestRender();
-          }
+        // The history may answer long after the page: change only the badges.
+        if (token === this.loadToken && Router.getCurrent() === "discover") {
+          this.updateRenderedWatchedBadges();
         }
       });
-      if (partialRender || preserveViewport) {
+      if (appended) {
+        // The user may already be waiting on the last row, where no focus or scroll event follows.
+        this.showMoreNearEnd();
+        return;
+      }
+      if (partialRender) {
         this.updateRenderedDiscoverResults();
       } else {
         this.requestRender();
@@ -202,34 +192,24 @@ export function createDiscoverScreenMethods02() {
       if (kind === "type") {
         if (!value || value === this.selectedType) return;
         this.selectedType = value;
+        this.selectedGenre = "Default";
         this.updateCatalogOptions();
-        this.reloadItems({
-          suppressLoadingRender: true,
-          preserveExistingItems: true,
-          partialRender: true
-        });
+        this.reloadItems({ partialRender: true });
         return;
       }
       if (kind === "catalog") {
         if (!value || value === this.selectedCatalogKey) return;
         this.selectedCatalogKey = value;
+        this.selectedGenre = "Default";
         this.updateGenreOptions();
-        this.reloadItems({
-          suppressLoadingRender: true,
-          preserveExistingItems: true,
-          partialRender: true
-        });
+        this.reloadItems({ partialRender: true });
         return;
       }
       if (kind === "genre") {
         const safeValue = value || "Default";
         if (safeValue === this.selectedGenre) return;
         this.selectedGenre = safeValue;
-        this.reloadItems({
-          suppressLoadingRender: true,
-          preserveExistingItems: true,
-          partialRender: true
-        });
+        this.reloadItems({ partialRender: true });
       }
     },
     syncRenderedFilterValues() {
@@ -273,6 +253,25 @@ export function createDiscoverScreenMethods02() {
         focusWithoutAutoScroll(target);
       }
     },
+    // Like Android's keyed LazyVerticalGrid: more items never recreate the cards
+    // already shown, so the cost of a page does not grow with the catalog.
+    appendRenderedDiscoverCards() {
+      const grid = this.container?.querySelector("#discoverGridMount");
+      const renderedCount = grid?.querySelectorAll(".discover-card").length || 0;
+      // A pending full render may be about to replace the cards of another selection.
+      if (!renderedCount || this.renderFrame) {
+        return false;
+      }
+      this.pendingRestoreFocus = false;
+      this.preserveViewportOnNextRender = false;
+      grid.insertAdjacentHTML("beforeend", this.renderDiscoverCards(this.getSelectedCatalog(), renderedCount));
+      this.container.querySelector("#discoverLoadingMount").innerHTML = this.renderDiscoverLoadingMarkup();
+      ScreenUtils.indexFocusables(this.container);
+      this.buildNavigationModel();
+      this.bindCardEvents();
+      this.scheduleDiscoverPosterHydration();
+      return true;
+    },
     updateRenderedDiscoverResults() {
       if (!this.container || !this.container.querySelector(".discover-shell")) {
         this.requestRender();
@@ -280,82 +279,26 @@ export function createDiscoverScreenMethods02() {
       }
       const selectedCatalog = this.getSelectedCatalog();
       const subtitleNode = this.container.querySelector("#discoverContextLabel");
-      const nextContextLabel = this.getDiscoverContextLabel(selectedCatalog);
-      if (subtitleNode instanceof HTMLElement && subtitleNode.textContent !== nextContextLabel) {
-        subtitleNode.textContent = nextContextLabel;
+      if (subtitleNode instanceof HTMLElement) {
+        subtitleNode.textContent = this.getDiscoverContextLabel(selectedCatalog);
       }
       const gridNode = this.container.querySelector("#discoverGridMount");
-      const landscapePostersEnabled = Boolean(this.layoutPrefs?.modernLandscapePostersEnabled);
       if (gridNode instanceof HTMLElement) {
-        gridNode.classList.toggle("discover-grid-landscape", landscapePostersEnabled);
-      }
-      const renderItems = this.getDiscoverRenderItems();
-      const state = this._discoverRenderedGridState;
-      const catalogKey = String(selectedCatalog?.key || "");
-      const genre = String(this.selectedGenre || "Default");
-      const posterLabelsEnabled = this.layoutPrefs?.posterLabelsEnabled !== false;
-      const canAppendToGrid = Boolean(
-        gridNode instanceof HTMLElement &&
-        state &&
-        state.gridNode === gridNode &&
-        state.requestToken === this.discoverRequestToken &&
-        state.catalogKey === catalogKey &&
-        state.genre === genre &&
-        state.posterLabelsEnabled === posterLabelsEnabled &&
-        state.landscapePostersEnabled === landscapePostersEnabled &&
-        state.renderedCount > 0 &&
-        gridNode.children.length === state.renderedCount &&
-        renderItems.length >= state.renderedCount &&
-        renderItems[0] === state.firstItem &&
-        renderItems[state.renderedCount - 1] === state.lastItem
-      );
-
-      if (canAppendToGrid) {
-        const previousCount = state.renderedCount;
-        if (renderItems.length > previousCount) {
-          const appendedMarkup = renderItems
-            .slice(previousCount)
-            .map((item, offset) => this.renderDiscoverCard(item, previousCount + offset, selectedCatalog))
-            .join("");
-          gridNode.insertAdjacentHTML("beforeend", appendedMarkup);
-          const appendedNodes = Array.from(gridNode.children).slice(previousCount);
-          state.renderedCount = renderItems.length;
-          state.lastItem = renderItems[renderItems.length - 1];
-          ScreenUtils.indexFocusables(this.container);
-          this.buildNavigationModel();
-          this.bindCardEvents(appendedNodes);
-          this.scheduleDiscoverPosterHydration();
-        }
-      } else if (gridNode instanceof HTMLElement) {
+        gridNode.classList.toggle("seeall-grid-landscape", Boolean(this.layoutPrefs?.modernLandscapePostersEnabled));
         const loadedPosters = this.captureLoadedDiscoverPosters();
-        gridNode.innerHTML = this.renderDiscoverCards(selectedCatalog, renderItems);
+        gridNode.innerHTML = this.renderDiscoverCards(selectedCatalog);
         this.restoreLoadedDiscoverPosters(loadedPosters);
-        this._discoverRenderedGridState =
-          renderItems.length > 0
-            ? {
-                gridNode,
-                requestToken: this.discoverRequestToken,
-                catalogKey,
-                genre,
-                posterLabelsEnabled,
-                landscapePostersEnabled,
-                renderedCount: renderItems.length,
-                firstItem: renderItems[0],
-                lastItem: renderItems[renderItems.length - 1]
-              }
-            : null;
-        this.invalidateNavRowCache?.();
-        ScreenUtils.indexFocusables(this.container);
-        this.buildNavigationModel();
-        this.bindCardEvents();
-        this.scheduleDiscoverPosterHydration();
+        fitPosterGridColumns(gridNode);
+      }
+      const loadingNode = this.container.querySelector("#discoverLoadingMount");
+      if (loadingNode instanceof HTMLElement) {
+        loadingNode.innerHTML = this.renderDiscoverLoadingMarkup();
       }
 
-      const loadingNode = this.container.querySelector("#discoverLoadingMount");
-      if (loadingNode instanceof HTMLElement && this._discoverLoadingRendered !== Boolean(this.loading)) {
-        loadingNode.innerHTML = this.renderDiscoverLoadingMarkup();
-        this._discoverLoadingRendered = Boolean(this.loading);
-      }
+      ScreenUtils.indexFocusables(this.container);
+      this.buildNavigationModel();
+      this.bindCardEvents();
+      this.scheduleDiscoverPosterHydration();
 
       if (this.isSidebarRootRoute() && this.focusZone === "sidebar") {
         this.focusSidebarNode();
@@ -366,13 +309,6 @@ export function createDiscoverScreenMethods02() {
       if (focusedFilter instanceof HTMLElement) {
         focusWithoutAutoScroll(focusedFilter);
         this.scrollContentToTop();
-        return;
-      }
-
-      if (canAppendToGrid && this.preserveViewportOnNextRender && this.container.querySelector(".focusable.focused")) {
-        this.pendingRestoreFocus = false;
-        this.preserveViewportOnNextRender = false;
-        this.syncOpenPickerScroll();
         return;
       }
 

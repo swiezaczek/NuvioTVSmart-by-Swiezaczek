@@ -1,8 +1,11 @@
 import { addonRepository } from "./addonRepository.js";
 import { catalogRepository } from "./catalogRepository.js";
+import { metaRepository } from "./metaRepository.js";
+import { ABSOLUTE_ANIME_PREFIXES } from "../../core/player/pluginModels.js";
 import { SubtitleApi } from "../remote/api/subtitleApi.js";
 
 const PER_ADDON_TIMEOUT_MS = 20000;
+const ANIME_META_TIMEOUT_MS = 5000;
 const TRANSIENT_SUBTITLE_RETRY_DELAY_MS = 1200;
 const MAX_SUBTITLE_ADDON_ATTEMPTS = 2;
 const CINEMETA_BASE_URL = "https://v3-cinemeta.strem.io";
@@ -118,10 +121,21 @@ class SubtitleRepository {
     const normalizedType = this.canonicalSubtitleType(type);
     const rawId = String(id || "").trim();
     const normalizedId = this.normalizeIdForLookup(rawId);
-    const canonicalId = /^tt\d+$/i.test(normalizedId)
-      ? normalizedId
-      : await this.resolveCanonicalId(normalizedType, options);
-    const idCandidates = this.uniqueNonEmpty([canonicalId, rawId]);
+    const contentId = String(options?.contentId || rawId).trim();
+    let idCandidates;
+    if (
+      normalizedType === "series" &&
+      ABSOLUTE_ANIME_PREFIXES.has(contentId.split(":")[0].toLowerCase())
+    ) {
+      const imdbEpisode = await this.resolveAnimeImdbEpisode(normalizedType, contentId, videoId);
+      idCandidates = this.uniqueNonEmpty([imdbEpisode?.imdbId, contentId]);
+      options = { ...options, season: imdbEpisode?.season, episode: imdbEpisode?.episode };
+    } else {
+      const canonicalId = /^tt\d+$/i.test(normalizedId)
+        ? normalizedId
+        : await this.resolveCanonicalId(normalizedType, options);
+      idCandidates = this.uniqueNonEmpty([canonicalId, rawId]);
+    }
     const addons = await addonRepository.getInstalledAddons({
       cacheOnly: Boolean(options?.manifestCacheOnly)
     });
@@ -364,6 +378,23 @@ class SubtitleRepository {
       episode: options.episode,
       idPrefixes: options.idPrefixes
     });
+  }
+
+  // Anime catalogs restart at season 1 for each entry, so only the IMDb numbers given by the
+  // episode itself name the same episode on IMDb (Android TV's imdbEquivalent).
+  async resolveAnimeImdbEpisode(type, contentId, videoId) {
+    const result = await this.withTimeout(
+      metaRepository.getMetaFromAllAddons(type, contentId).catch(() => null),
+      ANIME_META_TIMEOUT_MS
+    );
+    const meta = result?.status === "success" ? result.data : null;
+    const video = (meta?.videos || []).find((entry) => entry?.id === videoId);
+    const imdbId = String(video?.imdb_id || meta?.imdb_id || meta?.imdbId || "").trim();
+    const season = Number(video?.imdbSeason);
+    const episode = Number(video?.imdbEpisode);
+    return /^tt\d+$/i.test(imdbId) && season > 0 && episode > 0
+      ? { imdbId, season, episode }
+      : null;
   }
 
   async resolveCanonicalId(type, options = {}) {

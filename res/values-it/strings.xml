@@ -2178,7 +2178,6 @@
     <string name="supporters_error_api_http">Errore API donazioni: %1$d</string>
     <string name="sponsors_error_api_http">Errore API sponsor: %1$d</string>
     <string name="contributor_role_translator">Traduttore</string>
-    <string name="contributor_role_maintainer">Manutentore</string>
     <string name="network_error_empty_response_body">Corpo della risposta vuoto</string>
     <string name="network_error_unknown">Si è verificato un errore sconosciuto</string>
     <string name="network_fast_error_script_path_missing">fast.com: percorso script non trovato</string>
@@ -2783,6 +2782,8 @@
     <string name="subtitle_language_unknown">Sconosciuto</string>
     <string name="playback_section_buffer_network">Buffer e rete</string>
     <string name="playback_section_buffer_network_desc">Quanto contenuto tenere in memoria e come recuperare i flussi.</string>
+    <string name="playback_buffer_auto">Automatico</string>
+    <string name="playback_webos_buffer_sub">Buffer di lettura anticipata in RAM per la riproduzione diretta di MKV/MP4 su webOS 5 e successivi. Scegli 64, 128 o 256 MB per i file ad alto bitrate; Automatico mantiene il comportamento predefinito della TV. La memoria viene verificata sulla TV e ridotta se ne resta poca. Si applica dal video successivo.</string>
     <string name="playback_buffer_custom">Buffer di riproduzione personalizzati</string>
     <string name="playback_buffer_custom_sub">Sostituisce il buffering predefinito di Media3 con i valori qui sotto. Quando è disattivato, il player usa le durate di buffer e la dimensione target standard di Media3.</string>
     <string name="playback_buffer_header">Buffer</string>
@@ -3624,7 +3625,7 @@
     <string name="update_tizen_self_available">Installa questo aggiornamento direttamente sulla TV. L’app si riavvia al termine.</string>
     <string name="update_tizen_manual_installer_note">Questo aggiornamento richiede un’installazione manuale con Nuvio TV Installer: non può essere installato direttamente dalla TV. Dopo questa versione, i prossimi aggiornamenti ordinari si installeranno automaticamente sulla TV.</string>
     <string name="update_applied_title">Nuvio TV è stata aggiornata</string>
-    <string name="update_applied_installer_note">Alcune novità di questa versione richiedono anche Nuvio TV Installer. Reinstalla l’app con l’installer per averle tutte.</string>
+    <string name="update_applied_installer_note">Aggiornamento installato. Nome app, icona o servizi inclusi richiedono Nuvio TV Installer. Gli aggiornamenti automatici continuano; reinstalla solo se li vuoi.</string>
     <string name="update_installing_ellipsis">Installazione…</string>
     <string name="update_homebrew_available">Installa questo aggiornamento tramite Homebrew Channel. L’app si chiude al termine.</string>
     <string name="update_homebrew_failed">Non è stato possibile installare l’aggiornamento. Riprova oppure usa Nuvio TV Installer.</string>
@@ -4364,4 +4365,14 @@
     <string name="mdblist_library_lists_summary">%1$d su %2$d visualizzate</string>
     <string name="advanced_player_stats_hud">Overlay statistiche di riproduzione</string>
     <string name="advanced_player_stats_hud_subtitle">Mostra un pulsante nelle info dello stream per attivare/disattivare le letture in tempo reale di CPU, memoria, buffer, bitrate e temperatura durante la riproduzione</string>
+    <string name="detail_episode_marked_rewatched">Episodio segnato come rivisto</string>
+    <string name="detail_episode_marked_not_rewatched">Episodio segnato come non rivisto</string>
+    <string name="detail_rewatch_too_soon">Simkl non ha registrato questa nuova visione: l\'episodio è stato visto meno di 48 ore fa.</string>
+    <string name="detail_rewatch_not_recorded">Simkl non ha registrato questa nuova visione.</string>
+    <string name="mdblist_ratings_credentials_subtitle">Usa l\'account MDBList collegato in Tracciamento oppure inserisci una chiave API separata per le valutazioni.</string>
+    <string name="mdblist_ratings_connected_account">Uso dell\'account collegato</string>
+    <string name="rewatch_prompt_title">Hai già finito questo titolo.</string>
+    <string name="rewatch_prompt_subtitle">Avviare una sessione di revisione su Simkl?</string>
+    <string name="rewatch_prompt_dismiss">No</string>
+    <string name="rewatch_prompt_confirm">Sì</string>
 </resources>

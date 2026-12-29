@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { attachTrailerVideoSource, detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
 
@@ -28,7 +27,9 @@ export function createPlayerScreenMethods05() {
         return;
       }
       if (this.postPlayTrailerMedia.node && this.postPlayTrailerMedia.node.parentElement !== mediaMount) {
-        mediaMount.replaceChildren(this.postPlayTrailerMedia.node);
+        // replaceChildren() needs Chromium 86; webOS 6 has 79.
+        mediaMount.textContent = "";
+        mediaMount.appendChild(this.postPlayTrailerMedia.node);
       }
     },
     clearPostPlayTrailerExitTimer() {

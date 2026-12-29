@@ -57,6 +57,7 @@ import { LocalStore } from "./core/storage/localStore.js";
 import { LocalStoreBackup } from "./core/storage/localStoreBackup.js";
 import { CollectionsStore } from "./data/local/collectionsStore.js";
 import { I18n } from "./i18n/index.js";
+import { setPhysicalArrowsProvider } from "./i18n/layoutDirection.js";
 import { SubtitleFontStore } from "./core/player/subtitleFonts.js";
 import { getLatestAppUpdateWithRetry } from "./core/update/appUpdateService.js";
 import { shouldShowUpdate } from "./core/update/updateBannerPolicy.js";
@@ -144,14 +145,11 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
 let hasSelectedProfileThisSession = false;
 let appShellRendered = false;
 let updateCheckInFlight = false;
-let updatePollingStarted = false;
-let lastUpdateCheckAtMs = 0;
 let activeUpdateDialog = null;
 
 const APP_VERSION = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
 const UPDATE_DISMISSED_TAG_KEY = "app_update_dismissed_tag";
 const UPDATE_ROUTE_WAIT_TIMEOUT_MS = 60_000;
-const APP_UPDATE_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 // Icons are Material Icons ligatures from the bundled font (css/base.css).
 // Keep ligature names hidden until the font is ready; after 3 s show them as
@@ -224,7 +222,7 @@ async function checkForAppUpdate() {
       return;
     }
 
-    if (Platform.isTizen()) {
+    if (Platform.isTizen() || Platform.getName() === "vega") {
       initUpdateController({
         currentVersion: APP_VERSION,
         isBusy: () => Router.getCurrent() === "player",
@@ -253,7 +251,10 @@ async function checkRelease() {
   if (!update) {
     return;
   }
-  if (await autoUpdate(update, { isBusy: () => Router.getCurrent() === "player" })) {
+  if (
+    Platform.isTizen() &&
+    (await autoUpdate(update, { isBusy: () => Router.getCurrent() === "player" }))
+  ) {
     return;
   }
   const dismissedTag = LocalStore.get(UPDATE_DISMISSED_TAG_KEY, null);
@@ -1142,6 +1143,7 @@ async function bootstrapApp() {
   installWebOsImgurImageFallback();
   MediaServerSyncService.start();
   AmbientMode.start();
+  setPhysicalArrowsProvider(() => Boolean(Router.getCurrentScreen?.()?.usesPhysicalArrows?.()));
   FocusEngine.init();
   setupProviderCredentialForegroundLifecycle();
   setupTizenPlaybackLifecycle();

@@ -16,6 +16,7 @@ async function loadModuleIntoContext(relativePath, context, extraStrip = []) {
 test("shouldDeferHomeRenderForInput defers on all TV runtimes and requestBackgroundRender coalesces bursts after initial paint", async () => {
   const scheduled = [];
   const context = vm.createContext({
+    performance: globalThis.performance,
     console,
     Date,
     Math,
@@ -129,6 +130,7 @@ test("refreshHomeAfterRouteReturn waits HOME_ROUTE_RETURN_SETTLE_MS settle befor
   let retryCalls = 0;
   let resumeCalls = 0;
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Date,
     Math,
@@ -221,6 +223,7 @@ test("refreshHomeAfterRouteReturn waits HOME_ROUTE_RETURN_SETTLE_MS settle befor
 test("onKeyDown stops sidebar Enter/repeat double-firing", async () => {
   let activated = 0;
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Number,
     String,
@@ -288,6 +291,7 @@ test("onKeyDown stops sidebar Enter/repeat double-firing", async () => {
 
 test("buildYoutubeEmbedUrl omits random _cb so existingFrame reuse matches", async () => {
   const context = vm.createContext({
+      performance: globalThis.performance,
     URL,
     URLSearchParams,
     applyTrailerCaptionParams,
@@ -309,6 +313,7 @@ test("enrichCurrentHeroAsync commits TMDB backdrop/logo without waiting 3500ms o
   let resolveMdb = null;
   let applyCalls = 0;
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Date,
     Number,
@@ -385,6 +390,7 @@ test("enrichCurrentHeroAsync commits TMDB backdrop/logo without waiting 3500ms o
 test("O(1) activeHomeTrailerLayers avoids querySelectorAll scans on cleanup and pause", async () => {
   let queryAllCalls = 0;
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Set,
     WeakMap,
@@ -452,6 +458,7 @@ test("O(1) activeHomeTrailerLayers avoids querySelectorAll scans on cleanup and 
 test("persistHomeCatalogSnapshot defers writes until >1500ms after last Home D-pad press", async () => {
   const writes = [];
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Date,
     Math,
@@ -604,6 +611,7 @@ test("resetForSignOut discards preserved TV Home DOM and resets rescaler pool", 
     }
   };
   const context = vm.createContext({
+      performance: globalThis.performance,
     console,
     Array,
     Boolean,

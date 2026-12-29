@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./catalogSeeAllScreen.js";
 
 export function createCatalogSeeAllScreenMethods03() {
@@ -56,12 +55,7 @@ export function createCatalogSeeAllScreenMethods03() {
       this.posterOptionsController?.destroy?.({ restoreFocus: false });
       this.posterOptionsController = null;
       this.posterOptionsFocusKey = "";
-      if (this._catalogResizeHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        window.removeEventListener("resize", this._catalogResizeHandler);
-        this._catalogResizeHandler = null;
-      }
-      this._catalogRenderedGridState = null;
-      this._catalogNavRowCache = null;
+      this.navModel = null;
       ScreenUtils.hide(this.container);
     }
   };

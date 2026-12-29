@@ -110,32 +110,6 @@ export function createHomeScreenMethods09() {
       }
       return true;
     },
-    async markContinueWatchingItemWatched(item) {
-      const normalized = normalizeContinueWatchingItem(item);
-      if (!normalized?.contentId) {
-        return false;
-      }
-      if (this.isContinueWatchingItemWatched(normalized)) {
-        // Already watched (e.g. rewatch): still overwrite the unfinished progress
-        // entry with a completed marker so Continue Watching does not rehydrate it.
-        await watchProgressRepository.saveProgress({
-          contentId: normalized.contentId,
-          imdbId: normalized.imdbId || null,
-          tmdbId: normalized.tmdbId || null,
-          traktId: normalized.traktId || null,
-          contentType: normalized.type || "movie",
-          videoId: normalized.videoId || null,
-          season: normalized.season ?? null,
-          episode: normalized.episode ?? null,
-          positionMs: 100,
-          durationMs: 100,
-          updatedAt: Date.now()
-        });
-        this.pruneContinueWatchingItem(normalized);
-        return true;
-      }
-      return this.toggleContinueWatchingWatched(normalized);
-    },
     async removeContinueWatchingItem(item, { prune = true } = {}) {
       const normalized = normalizeContinueWatchingItem(item);
       if (!normalized?.contentId) {
@@ -399,19 +373,16 @@ export function createHomeScreenMethods09() {
       if (!item?.id) {
         return false;
       }
-      const sourceMode =
-        options.sourceMode ?? this.posterHoldMenu?.librarySourceMode ?? "local";
+      const sourceMode = options.sourceMode ?? this.posterHoldMenu?.librarySourceMode ?? "local";
       let saved;
-      if (
-        sourceMode !== "local" &&
-        typeof libraryRepository?.toggleDefault === "function"
-      ) {
+      if (sourceMode !== "local" && typeof libraryRepository?.toggleDefault === "function") {
         const result = await libraryRepository.toggleDefault({
           itemId: item.id,
           itemType: item.type || "movie",
           title: item.name || item.title || item.id || "Untitled",
           poster: item.poster || null,
           background: item.background || item.backdrop || null,
+          logo: item.logo || null,
           description: item.description || "",
           releaseInfo: item.releaseInfo || "",
           imdbRating: item.imdbRating == null ? null : Number(item.imdbRating),
@@ -431,7 +402,8 @@ export function createHomeScreenMethods09() {
           contentType: item.type || "movie",
           title: item.name || item.id || "Untitled",
           poster: item.poster || null,
-          background: item.background || item.backdrop || null
+          background: item.background || item.backdrop || null,
+          logo: item.logo || null
         });
       }
       if (this.posterHoldMenu) {
